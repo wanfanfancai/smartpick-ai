@@ -1,0 +1,44 @@
+{
+  "iphone17": {
+    "title": "iPhone 17 - 技术规格 - Apple (中国大陆)",
+    "url": "https://www.apple.com.cn/iphone-17/specs/",
+    "accessed": "2026-12-25",
+    "sha256": "c9655b067fcc174f009a56b665c09e6772a9a60b3aaf7b52b162e561044ce125"
+  },
+  "air": {
+    "title": "iPhone Air - 技术规格 - Apple (中国大陆)",
+    "url": "https://www.apple.com.cn/iphone-air/specs/",
+    "accessed": "2026-12-25",
+    "sha256": "e21c1c7bdb17c703e8561991222cbf70d65da4ebbf56d82bd4d26ebb1eed2e1f"
+  },
+  "iphone16": {
+    "title": "iPhone 16 -  技术规格 - Apple (中国大陆)",
+    "url": "https://www.apple.com.cn/iphone-16/specs/",
+    "accessed": "2026-12-25",
+    "sha256": "07e530b0954bd654e8bacb2d7be59bef9405c35afe73d309dcc99d71ac166211"
+  },
+  "battery": {
+    "title": "电池 - 充分发挥性能 - Apple (中国大陆)",
+    "url": "https://www.apple.com.cn/batteries/maximizing-performance/",
+    "accessed": "2026-12-25",
+    "sha256": "849da978c0493546eee7aee0e401ac84d1e7d4174822a12de893a987703a5656"
+  },
+  "trade": {
+    "title": "通过 Apple Trade In 换购计划以旧换新 - Apple (中国大陆)",
+    "url": "https://www.apple.com.cn/shop/trade-in",
+    "accessed": "2026-12-25",
+    "sha256": "ba8f21c2bc30a76b6a5714041395a0bfd1888767dec0c2132f187299705b5ebf"
+  },
+  "switch": {
+    "title": "换成 iPhone - Apple (中国大陆)",
+    "url": "https://www.apple.com.cn/iphone/switch/",
+    "accessed": "2026-12-25",
+    "sha256": "d651dc526533bcdb16e10f518d7bdaeeb43d9b2fca6553c42f057163b1a08cfc"
+  },
+  "returns": {
+    "title": "退货与退款 - 购买帮助 - Apple (中国大陆)",
+    "url": "https://www.apple.com.cn/shop/help/returns_refund",
+    "accessed": "2026-12-25",
+    "sha256": "371ec3568d9f3c09d1063af290e241c814155b37d0b9833723f8887ac03a2cae"
+  }
+}

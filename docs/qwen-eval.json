@@ -1,0 +1,110 @@
+[
+  {
+    "ms": 5182,
+    "tokens": 102,
+    "mode": "大模型 + 规则",
+    "text": "预算6000，拍照为主",
+    "expected": "iPhone 17",
+    "actual": "iPhone 17",
+    "ok": true
+  },
+  {
+    "ms": 5946,
+    "tokens": 95,
+    "mode": "大模型 + 规则",
+    "text": "预算4500",
+    "expected": "无匹配",
+    "actual": "无匹配",
+    "ok": true
+  },
+  {
+    "ms": 6833,
+    "tokens": 91,
+    "mode": "大模型 + 规则",
+    "text": "轻薄优先",
+    "expected": "iPhone 16",
+    "actual": "iPhone 16",
+    "ok": true
+  },
+  {
+    "ms": 6644,
+    "tokens": 113,
+    "mode": "大模型 + 规则",
+    "text": "256G，5000以内",
+    "expected": "无匹配",
+    "actual": "无匹配",
+    "ok": true
+  },
+  {
+    "ms": 7256,
+    "tokens": 91,
+    "mode": "大模型 + 规则",
+    "text": "想买 iPhone Air",
+    "expected": "无匹配",
+    "actual": "无匹配",
+    "ok": true
+  },
+  {
+    "ms": 5742,
+    "tokens": 94,
+    "mode": "大模型 + 规则",
+    "text": "要512GB",
+    "expected": "iPhone 17 Pro",
+    "actual": "iPhone 17 Pro",
+    "ok": true
+  },
+  {
+    "ms": 5678,
+    "tokens": 99,
+    "mode": "大模型 + 规则",
+    "text": "游戏，预算5k",
+    "expected": "iPhone 16",
+    "actual": "iPhone 16",
+    "ok": true
+  },
+  {
+    "ms": 7478,
+    "tokens": 90,
+    "mode": "大模型 + 规则",
+    "text": "续航最重要",
+    "expected": "iPhone 17 Pro",
+    "actual": "iPhone 17 Pro",
+    "ok": true
+  },
+  {
+    "ms": 7496,
+    "tokens": 120,
+    "mode": "大模型 + 规则",
+    "text": "预算5899，256GB",
+    "expected": "iPhone 17",
+    "actual": "iPhone 17",
+    "ok": true
+  },
+  {
+    "ms": 4943,
+    "tokens": 93,
+    "mode": "大模型 + 规则",
+    "text": "预算不限，越便宜越好",
+    "expected": "iPhone 16",
+    "actual": "无匹配",
+    "ok": false
+  },
+  {
+    "ms": 6153,
+    "tokens": 94,
+    "mode": "大模型 + 规则",
+    "text": "要1T",
+    "expected": "无匹配",
+    "actual": "无匹配",
+    "ok": true
+  },
+  {
+    "ms": 6594,
+    "tokens": 92,
+    "mode": "大模型 + 规则",
+    "text": "iPhone 16",
+    "expected": "iPhone 16",
+    "actual": "iPhone 16",
+    "ok": true
+  }
+]

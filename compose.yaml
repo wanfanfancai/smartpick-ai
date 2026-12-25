@@ -1,0 +1,28 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    ports: ["127.0.0.1:8765:8765"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://smartpick:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db/smartpick
+      STAFF_PIN: ${STAFF_PIN:?set STAFF_PIN}
+      DASHSCOPE_API_KEY:
+      DASHSCOPE_BASE_URL:
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: smartpick
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes: ["data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smartpick"]
+      interval: 4s
+      timeout: 3s
+      retries: 12
+volumes:
+  data:
+

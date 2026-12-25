@@ -1,0 +1,79 @@
+import hashlib
+import os
+import secrets
+import time
+import uuid
+
+from fastapi import APIRouter, Request, Response
+
+from backend.advisor.guide import guide
+from backend.core.model_client import MODEL_KEY
+from backend.core.repository import db, products, query, slots, store, stores
+from backend.core.schemas import Ask
+from backend.knowledge.knowledge import answer
+from backend.knowledge.knowledge_search import knowledge_intent
+from backend.knowledge.policies import policy_for
+
+router = APIRouter()
+
+
+@router.get("/api/shop/{store_id}")
+def shop(store_id: int, request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    if not request.cookies.get("visitor"):
+        response.set_cookie(
+            "visitor", secrets.token_hex(24), httponly=True, samesite="strict", max_age=2592000
+        )
+    with db.connect() as connection:
+        return dict(
+            stores=stores,
+            items=products(connection, store(store_id)),
+            slots=slots(connection, store_id),
+            live=bool(MODEL_KEY),
+            demo=not os.getenv("STAFF_PIN"),
+        )
+
+
+@router.post("/api/shop/{store_id}/ask")
+def ask(store_id: int, a: Ask, request: Request):
+    start = time.monotonic()
+    with db.connect() as connection:
+        items = products(connection, store(store_id))
+    if policy_for(a.text) or knowledge_intent(a.text):
+        policy = answer(store_id, a.text, a.live)
+        return dict(
+            mode="资料问答",
+            needs=a.prior.model_dump(exclude_none=True),
+            cards=[],
+            response=policy["answer"],
+            source=policy["source"],
+            citation=policy["citation"],
+            retrieval=policy["mode"],
+        )
+    result = guide.invoke(
+        dict(text=a.text, prior=a.prior.model_dump(exclude_none=True), items=items, live=a.live)
+    )
+    call_id = uuid.uuid4().hex
+    with db.begin() as connection:
+        visitor = request.cookies.get("visitor")
+        if visitor:
+            query(
+                connection,
+                "insert into consultations values(:id,:s,:visitor,:focus,:matched,:created)",
+                id=call_id,
+                s=store_id,
+                visitor=hashlib.sha256(visitor.encode()).hexdigest(),
+                focus=result["needs"].get("focus", "综合"),
+                matched=int(bool(result["cards"])),
+                created=int(time.time()),
+            )
+        query(
+            connection,
+            "insert into calls values(:id,:s,:m,:ms,:t)",
+            id=call_id,
+            s=store_id,
+            m=result["mode"],
+            ms=int((time.monotonic() - start) * 1000),
+            t=result["usage"],
+        )
+    return {k: result[k] for k in ["mode", "needs", "cards", "response"]}
