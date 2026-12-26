@@ -343,6 +343,7 @@ const specs = {
       <nav>
         <button
           v-for="t in admin ? staff : consumer"
+          :disabled="saving || busy"
           :class="{ active: tab === t }"
           @click="go(t)"
         >

@@ -32,6 +32,7 @@ export interface ToolResult {
   visits?: Visit[];
   target?: Visit;
   tool: string;
+  needs_handoff?: boolean;
   cards: ChatCard[];
   text: string;
   slots: string[];
@@ -65,6 +66,7 @@ export interface Thread {
 }
 export interface Conversation extends Thread {
   turns: Turn[];
+  handoffs: string[];
 }
 export type StreamEvent =
   | { kind: "status" | "delta" | "error"; data: string }

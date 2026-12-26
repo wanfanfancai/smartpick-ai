@@ -9,6 +9,11 @@ services:
       STAFF_PIN: ${STAFF_PIN:?set STAFF_PIN}
       DASHSCOPE_API_KEY:
       DASHSCOPE_BASE_URL:
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/shop/0', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
     depends_on:
       db:
         condition: service_healthy
@@ -19,10 +24,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
     volumes: ["data:/var/lib/postgresql/data"]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U smartpick"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U smartpick"]
       interval: 4s
       timeout: 3s
       retries: 12
 volumes:
   data:
-

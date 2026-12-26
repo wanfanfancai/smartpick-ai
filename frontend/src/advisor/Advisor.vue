@@ -54,6 +54,29 @@ const error = ref("");
 const loading = ref(false);
 const expanded = ref(false);
 const pane = ref<HTMLElement>();
+const handingOff = ref("");
+
+async function handoff(turn: Turn) {
+  const thread = current.value;
+  if (!thread || handingOff.value || thread.handoffs.includes(turn.id)) return;
+  const revision = thread.turns.findIndex((item) => item.id === turn.id) + 1;
+  if (!revision || !confirm("将这条问题发给当前门店处理？只发送本轮问题。"))
+    return;
+  handingOff.value = turn.id;
+  try {
+    await api(base + "/" + thread.id + "/handoff", {
+      revision,
+      turn_id: turn.id,
+      consent: true,
+    });
+    thread.handoffs.push(turn.id);
+  } catch (err) {
+    error.value = err instanceof Error ? err.message : "转交失败，请重试";
+  } finally {
+    handingOff.value = "";
+  }
+}
+
 const controller = new AbortController();
 const prompts = [
   {
@@ -204,7 +227,7 @@ async function send(message: string) {
   try {
     if (!current.value) {
       const entry = await api<Thread>(base, {});
-      current.value = { ...entry, turns: [] };
+      current.value = { ...entry, turns: [], handoffs: [] };
       chats.value.unshift(entry);
       localStorage.setItem(remembered, entry.id);
     }
@@ -344,6 +367,23 @@ function captions(r: ToolResult) {
           </div>
           <div v-for="r in turn.results" :key="r.tool" class="tool-output">
             <p>{{ r.text }}</p>
+            <div
+              v-if="
+                turn.id !== pending?.id &&
+                r.tool === 'policy' &&
+                r.needs_handoff
+              "
+            >
+              <button
+                v-if="!current?.handoffs.includes(turn.id)"
+                class="plain"
+                :disabled="!!handingOff"
+                @click="handoff(turn)"
+              >
+                转交门店处理
+              </button>
+              <small v-else role="status">已转交当前门店</small>
+            </div>
             <Citation
               :source="r.source"
               :citation="r.citation"

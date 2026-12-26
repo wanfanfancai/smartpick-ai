@@ -19,7 +19,7 @@ from backend.core.model_client import MODEL_KEY, MODEL_URL, _client, _complete
 from backend.core.repository import PARTNER_STORE, db, products, slots, stores
 from backend.core.schemas import Needs
 from backend.knowledge.knowledge import answer
-from backend.knowledge.knowledge_search import knowledge_intent
+from backend.knowledge.knowledge_search import NO_ANSWER, knowledge_intent
 from backend.knowledge.policies import policy_for
 
 MODEL = os.getenv("SMARTPICK_MODEL", "qwen-plus")
@@ -292,6 +292,7 @@ def execute_one(name: str, state: AgentState) -> dict:
         source=source,
         citation=citation,
         retrieval=retrieval,
+        needs_handoff=name == "policy" and text == NO_ANSWER and not citation,
         step=trace(LABELS[name], start, tool=name, mode=retrieval, tokens=usage),
     )
 

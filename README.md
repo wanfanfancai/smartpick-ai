@@ -1,6 +1,6 @@
 # SmartPick AI · 消费电子零售助手
 
-SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.6 使用模拟门店、商品和库存，可在本地完整演示。
+SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.7 使用模拟门店、商品和库存，可在本地完整演示。
 
 ![SmartPick AI 导购界面](docs/agent-result-1400.png)
 
@@ -25,6 +25,10 @@ cd smartpick-ai
 5. 另开一段对话问「iPhone 17 刷新率是多少」，展开引用查看依据。
 
 工作台还支持知识库文档管理、导购评测及客户跟进草稿。换新页面支持按机况估价，配置在线模型后可用照片辅助初筛。[预约演示与边界](docs/05-对话预约.md) · [知识库](docs/04-知识库.md) · [工作台截图](docs/dashboard-1400.png)
+
+## V0.7 门店接手与知识复测
+
+知识库拒答后，顾客可确认将当前问题转交本店。店员在工作台标记原因，发布资料后可用原问题复测并人工确认引用是否相关。[转交流程与部署验收](docs/07-转门店与复测.md)
 
 ## 架构与工程取舍
 
@@ -64,5 +68,5 @@ $env:DATABASE_URL = "sqlite:///" + ($bookingTestDb -replace '\\', '/')
 ## 在线模型与部署
 
 - 后端读取 `DASHSCOPE_API_KEY` 和可选的 `DASHSCOPE_BASE_URL`。导购默认使用 `qwen-plus`。在线演示使用虚构咨询和图片，调用可能计费。
-- Docker Compose 使用 PostgreSQL 17。设置 `POSTGRES_PASSWORD` 和 `STAFF_PIN` 后运行 `docker compose up --build`。已验证 Compose 配置，以及本机 API 连接 PostgreSQL 15 容器的预约流程。默认 PostgreSQL 17 的完整 Compose 启动仍待验证。
+- Docker Compose 使用 PostgreSQL 17。设置 `POSTGRES_PASSWORD` 和 `STAFF_PIN` 后运行 `docker compose up --build`。V0.7 已在独立 Compose 实例上验证 PostgreSQL 17.12、预约幂等、取消、数据库重启后持久化，以及桌面和手机上的门店转交与复测。
 - 工作台使用共享体验码和进程内会话。正式试点还需接入员工身份、门店授权和真实库存，并明确隐私与审计要求。

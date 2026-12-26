@@ -10,12 +10,14 @@ from collections.abc import Iterator
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.advisor.advisor import MODEL, AgentState, agent, stream_advice, trace
 from backend.core.access import owner
 from backend.core.repository import db, query, rows, store
+from backend.knowledge.handoffs import enqueue, submitted
+from backend.knowledge.knowledge_search import NO_ANSWER
 from backend.visits import booking
 
 router = APIRouter(prefix="/api/shop/{store_id}/chats")
@@ -81,7 +83,42 @@ def read(store_id: int, chat_id: str, request: Request):
         turns = rows(
             conn, "select payload from chat_turns where chat_id=:id order by revision", id=chat_id
         )
-        return {**chat[0], "turns": [json.loads(row["payload"]) for row in turns]}
+        return {
+            **chat[0],
+            "turns": [json.loads(row["payload"]) for row in turns],
+            "handoffs": submitted(conn, store_id, chat_id),
+        }
+
+
+class Handoff(BaseModel):
+    revision: int = Field(gt=0)
+    turn_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    consent: StrictBool
+
+
+@router.post("/{chat_id}/handoff")
+def handoff(store_id: int, chat_id: str, request: Request, payload: Handoff):
+    if not payload.consent:
+        raise HTTPException(422, "请先同意将该问题发给本店")
+    with db.connect() as conn:
+        matches = rows(
+            conn,
+            """select t.payload from chat_turns t join chats c on c.id=t.chat_id
+            where c.id=:id and c.s=:s and c.visitor=:visitor and t.revision=:revision""",
+            id=chat_id,
+            revision=payload.revision,
+            **scope(store_id, request),
+        )
+    if not matches:
+        raise HTTPException(404, "未找到本店对话轮次")
+    turn = json.loads(matches[0]["payload"])
+    if turn["id"] != payload.turn_id or not any(
+        r["tool"] == "policy" and r["text"] == NO_ANSWER and not r.get("citation")
+        for r in turn["results"]
+    ):
+        raise HTTPException(409, "只有资料不足的问题可以转交")
+    enqueue(store_id, chat_id, turn["id"], turn["question"])
+    return {"id": turn["id"]}
 
 
 @router.delete("/{chat_id}")

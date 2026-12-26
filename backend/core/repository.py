@@ -11,7 +11,7 @@ if not database_url:
     data = ROOT / "var" / "data"
     data.mkdir(parents=True, exist_ok=True)
     database_url = "sqlite:///" + (data / "smartpick.db").as_posix()
-db = create_engine(database_url)
+db = create_engine(database_url, pool_pre_ping=True)
 # The demo catalog contains two merchants with two stores each.
 PARTNER_STORE = {0: 1, 1: 0, 2: 3, 3: 2}
 stores = ["朝阳大悦城店", "海淀中关村店", "三里屯体验店", "西单体验店"]

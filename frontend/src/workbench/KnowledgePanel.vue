@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
+import HandoffPanel from "./HandoffPanel.vue";
 import Citation from "../shared/Citation.vue";
 import { api } from "../shared/api";
 
@@ -36,7 +37,7 @@ type Check = {
   actual: string;
   ok: boolean;
 };
-const tabs = ["文档管理", "检索测试", "检索评测"];
+const tabs = ["文档管理", "检索测试", "检索评测", "转人工"];
 const tab = ref(0),
   busy = ref(false),
   docs = ref<Doc[]>([]),
@@ -235,7 +236,7 @@ function evaluate() {
         <Citation :source="reply.source" :citation="reply.citation" />
       </article>
     </template>
-    <template v-else>
+    <template v-else-if="tab === 2">
       <form @submit.prevent="evaluate">
         <strong>本地检索回归</strong
         ><button class="primary" :disabled="busy">运行评测</button>
@@ -251,6 +252,11 @@ function evaluate() {
         ><small>实际 {{ c.actual }} · 预期 {{ c.expected }}</small>
       </article>
     </template>
+    <HandoffPanel
+      v-else
+      :store-id="storeId"
+      @message="emit('message', $event)"
+    />
   </section>
 </template>
 <style scoped>
