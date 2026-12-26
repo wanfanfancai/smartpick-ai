@@ -13,7 +13,7 @@ from backend.visits import appointments
 def create_app() -> FastAPI:
     initialize()
     documents.initialize()
-    application = FastAPI(title="SmartPick", version="0.5.0")
+    application = FastAPI(title="SmartPick", version="0.6.0")
     for module in (shop, appointments, workbench, retail, conversations, knowledge):
         application.include_router(module.router)
     dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"

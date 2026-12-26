@@ -115,3 +115,23 @@ def test_stream_failure_keeps_cards(monkeypatch, chat):
     assert result["advice"] and result["results"][0]["cards"]
     assert "中断" in result["trace"][-1]["mode"]
     assert result["tokens"] == 33
+
+
+def test_parallel_read_keeps_other_results(chat, monkeypatch):
+    user, url = chat
+    original = advisor.execute_one
+
+    def read(name, state):
+        if name == "nearby":
+            raise httpx.ReadTimeout("simulated")
+        return original(name, state)
+
+    monkeypatch.setattr(advisor, "execute_one", read)
+    turn = ask(user, url, "预算6000，查附近门店和预约时段")
+    results = {r["tool"]: r for r in turn["results"]}
+    assert results["recommend"]["cards"]
+    assert results["schedule"]["slots"]
+    assert "暂不可用" in results["nearby"]["text"]
+    assert any(s["tool"] == "nearby" and s["mode"] == "查询失败" for s in turn["trace"][1:])
+    assert user.get(url).json()["turns"][0]["results"] == turn["results"]
+    assert user.get("/api/mine").json() == []

@@ -1,6 +1,6 @@
 # SmartPick AI · 消费电子零售助手
 
-SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.5 使用模拟门店、商品和库存，可在本地完整演示。
+SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.6 使用模拟门店、商品和库存，可在本地完整演示。
 
 ![SmartPick AI 导购界面](docs/agent-result-1400.png)
 
@@ -51,7 +51,7 @@ Vue 3、TypeScript 和 Vite 构建前端。FastAPI 装配 API 和静态页面。
 npm.cmd --prefix frontend run build
 ```
 
-固定本地预约评测完成 3/3 条任务，14/14 步工具匹配，未确认写入和重复预约均为 0。另有并发、越权、报价变化、时段满额和模型超时测试。结果来自模拟样本。[评测口径与复测](docs/05-对话预约.md)
+V0.6 用同一套 20 条任务比较本地规则和 Qwen 在线模式。两种模式均完成 20/20 条任务，未确认写入和重复预约均为 0。在线模式有 2 轮规划降级，服务端轮次 p95 为 7,964 ms，本地为 29 ms。异常用例另覆盖并行查询部分失败、并发、越权、报价变化、时段满额和模型超时。[评测结果与复测命令](docs/06-评测与部署.md)
 
 浏览器回归使用 Playwright 和 Microsoft Edge。先在独立终端设置临时数据库并启动测试服务，再运行 `python tests/booking_browser.py`。
 
@@ -64,5 +64,5 @@ $env:DATABASE_URL = "sqlite:///" + ($bookingTestDb -replace '\\', '/')
 ## 在线模型与部署
 
 - 后端读取 `DASHSCOPE_API_KEY` 和可选的 `DASHSCOPE_BASE_URL`。导购默认使用 `qwen-plus`。在线演示使用虚构咨询和图片，调用可能计费。
-- Docker Compose 使用 PostgreSQL 17。设置 `POSTGRES_PASSWORD` 和 `STAFF_PIN` 后运行 `docker compose up --build`。当前已验证 Compose 配置，容器运行待验证。
+- Docker Compose 使用 PostgreSQL 17。设置 `POSTGRES_PASSWORD` 和 `STAFF_PIN` 后运行 `docker compose up --build`。已验证 Compose 配置，以及本机 API 连接 PostgreSQL 15 容器的预约流程。默认 PostgreSQL 17 的完整 Compose 启动仍待验证。
 - 工作台使用共享体验码和进程内会话。正式试点还需接入员工身份、门店授权和真实库存，并明确隐私与审计要求。

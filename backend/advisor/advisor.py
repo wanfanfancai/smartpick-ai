@@ -11,6 +11,8 @@ from typing import Literal, TypedDict
 import httpx
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 
 from backend.advisor.guide import parse, rank
 from backend.core.model_client import MODEL_KEY, MODEL_URL, _client, _complete
@@ -294,9 +296,24 @@ def execute_one(name: str, state: AgentState) -> dict:
     )
 
 
+def execute_read(name: str, state: AgentState) -> dict:
+    start = time.monotonic()
+    try:
+        return execute_one(name, state)
+    except (OperationalError, DatabaseTimeout, httpx.TimeoutException, httpx.NetworkError):
+        return dict(
+            tool=name,
+            text=f"{LABELS[name]}暂不可用，请稍后重试。",
+            cards=[],
+            slots=[],
+            source="",
+            step=trace(LABELS[name], start, tool=name, mode="查询失败", tokens=0),
+        )
+
+
 def execute(state: AgentState) -> AgentState:
     with ThreadPoolExecutor(max_workers=min(3, len(state["tools"]))) as pool:
-        results = list(pool.map(lambda name: execute_one(name, state), state["tools"]))
+        results = list(pool.map(lambda name: execute_read(name, state), state["tools"]))
     return dict(
         results=results,
         tokens=state["tokens"] + sum(r["step"]["tokens"] for r in results),

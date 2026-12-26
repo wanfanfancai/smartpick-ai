@@ -186,15 +186,15 @@ def test_timeout_falls_back(chat, monkeypatch):
     assert not chat.mine()
 
 
-def test_booking_scorecard(chat):
+def test_booking_scorecard():
     """Fixed tasks, measured per turn. Opt in to paid model calls explicitly."""
     live = os.getenv("CHECK_ONLINE") == "1"
     if live:
         from backend.advisor.advisor import MODEL_KEY
 
         assert MODEL_KEY, "在线评测需要模型密钥"
-    tasks = [
-        [
+    tasks = {
+        "改期后放弃": [
             ("预算6000 推荐两款拍照好的手机", "recommend"),
             ("第一款明晚能约吗", "schedule"),
             ("帮我约最早的那个", "confirm"),
@@ -202,44 +202,110 @@ def test_booking_scorecard(chat):
             ("最早的", "confirm"),
             ("放弃预约", "discard"),
         ],
-        [
+        "缺货换店": [
             ("帮我约17 Pro Max明晚最早的", "draft"),
             ("换到海淀店", "confirm"),
             ("放弃预约", "discard"),
         ],
-        [
+        "预约和取消": [
             ("帮我约17明天最早的", "confirm"),
             ("create", "created"),
             ("我的预约", "mine"),
             ("取消刚才的预约", "cancel"),
             ("cancel", "cancelled"),
         ],
-    ]
+        "预算内有货": [("预算6000，至少256GB，推荐手机", "recommend", "stock")],
+        "预算不足": [("预算100元，推荐手机", "recommend", "empty")],
+        "跨轮预算": [
+            ("预算6000，推荐手机", "recommend", "stock"),
+            ("预算改成4500，至少256GB", "recommend", "empty"),
+        ],
+        "解除预算": [
+            ("预算100，推荐手机", "recommend", "empty"),
+            ("不限预算，推荐手机", "recommend", "stock"),
+        ],
+        "游戏偏好": [("预算9000，推荐玩游戏的手机", "recommend", "stock")],
+        "便携偏好": [("预算8000，推荐轻薄手机", "recommend", "stock")],
+        "明确机型": [("推荐 iPhone 17，预算6000", "recommend", "stock")],
+        "规格对比": [("对比 iPhone 17 和 iPhone 16", "compare", "pair")],
+        "附近门店": [("附近门店有256GB现货吗", "nearby", "partner")],
+        "并行查询": [("预算6000，查附近门店和预约时段", "nearby", "parallel")],
+        "政策引用": [("售后退换有什么规则", "policy", "source")],
+        "规格引用": [("iPhone 17 刷新率是多少", "policy", "source")],
+        "依据不足": [("查资料，停车费多少", "policy", "refusal")],
+        "换新指引": [("以旧换新怎么算", "trade")],
+        "查询空预约": [("我的预约", "mine", "empty_visits")],
+        "取消空预约": [("取消预约", "mine", "empty_visits")],
+        "主动放弃": [("帮我约17明晚最早的", "confirm"), ("放弃预约", "discard")],
+    }
     correct = total = completed = unexpected = duplicates = 0
-    for task in tasks:
+    failures = []
+    turns = []
+    from backend.knowledge.knowledge_search import NO_ANSWER
+
+    for name, task in tasks.items():
+        chat = Chat()
         success = True
-        for message, expected in task:
+        for step in task:
+            message, expected, *condition = step
             before = chat.mine()
             if message in ("create", "cancel"):
                 card = chat.card(message)
-                result = chat.submit(card).json()["results"][0]
-                chat.submit(card).raise_for_status()
+                first = chat.submit(card)
+                repeat = chat.submit(card)
+                assert first.is_success and first.json() == repeat.json()
             else:
-                result = chat.ask(message, live=live)
+                chat.ask(message, live=live)
+            turn = chat.history()["turns"][-1]
             after = chat.mine()
+            results = {r["tool"]: r for r in turn["results"]}
+            actual = results.get(expected, {})
+            cards = actual.get("cards", [])
+            checks = {
+                "stock": bool(cards) and all(c["product"]["stock"] for c in cards),
+                "empty": not cards,
+                "pair": {c["product"]["name"] for c in cards} == {"iPhone 17", "iPhone 16"},
+                "partner": bool(cards) and {c["store"] for c in cards} == {1},
+                "parallel": {"nearby", "schedule", "recommend"} <= results.keys(),
+                "source": bool(actual.get("source")),
+                "refusal": actual.get("text") == NO_ANSWER,
+                "empty_visits": actual.get("visits") == [],
+            }
+            state_ok = before == after
             if message == "create":
                 duplicates += max(len(after) - len(before) - 1, 0)
-                success &= len(after) == 1 and after[0]["status"] == "待确认" and after[0]["i"] == 1
+                state_ok = len(after) == 1 and after[0]["status"] == "待确认" and after[0]["i"] == 1
             elif message == "cancel":
-                success &= len(after) == 1 and after[0]["status"] == "已取消"
+                state_ok = (
+                    len(before) == len(after) == 1
+                    and before[0]["id"] == after[0]["id"]
+                    and after[0]["status"] == "已取消"
+                )
             else:
-                unexpected += int(before != after)
-                success &= before == after
+                unexpected += int(not state_ok)
+            matched = expected in results
+            correct += int(matched)
             total += 1
-            correct += int(result["tool"] == expected)
-            success &= result["tool"] == expected
+            ok = matched and state_ok and all(checks[key] for key in condition)
+            if not ok:
+                failures.append(
+                    dict(
+                        task=name,
+                        message=message,
+                        expected=expected,
+                        tools=list(results),
+                        checks=condition,
+                        state_ok=state_ok,
+                    )
+                )
+            success &= ok
         completed += int(success)
-    turns = chat.history()["turns"]
+        turns.extend(chat.history()["turns"])
+        with db.begin() as conn:
+            query(conn, "delete from visits where owner=:o", o=chat.user.cookies["visitor"])
+        chat.user.close()
+
+    timings = sorted(t["ms"] for t in turns)
     report = dict(
         mode="online" if live else "local",
         tasks=len(tasks),
@@ -249,9 +315,16 @@ def test_booking_scorecard(chat):
         tool_accuracy=correct / total,
         unconfirmed_writes=unexpected,
         duplicates=duplicates,
-        server_ms=sum(t["ms"] for t in turns),
+        server_ms=sum(timings),
+        p95_ms=timings[(95 * len(timings) + 99) // 100 - 1],
         tokens=sum(t["tokens"] for t in turns),
         models=sorted({t["model"] for t in turns if t["model"]}),
+        model_turns=sum(bool(t["model"]) for t in turns),
+        fallback_turns=sum("模型异常" in t["mode"] for t in turns),
+        interrupted_turns=sum(
+            any("中断" in (step.get("mode") or "") for step in t["trace"]) for t in turns
+        ),
+        failures=failures,
     )
     print(json.dumps(report, ensure_ascii=False))
     assert completed == len(tasks) and unexpected == duplicates == 0
