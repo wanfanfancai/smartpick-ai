@@ -1,3 +1,5 @@
+param([switch]$DemoAuth)
+
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 if (!(Test-Path '.venv/Scripts/python.exe')) {
@@ -18,5 +20,6 @@ if (!(Test-Path 'frontend/dist/index.html') -or (Get-Item 'frontend/dist/index.h
     npm.cmd --prefix frontend run build
     if ($LASTEXITCODE) { throw 'Production build failed.' }
 }
+if ($DemoAuth) { $env:SMARTPICK_DEMO_AUTH = "1" }
 & .venv/Scripts/python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
 

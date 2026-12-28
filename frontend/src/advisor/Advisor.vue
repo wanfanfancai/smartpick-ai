@@ -19,7 +19,7 @@ import {
   ArrowRight,
 } from "lucide-vue-next";
 import Device from "../shared/Device.vue";
-import { api } from "../shared/api";
+import { api, ApiError } from "../shared/api";
 import {
   streamTurn,
   toolNames,
@@ -185,6 +185,54 @@ onMounted(async () => {
 });
 onBeforeUnmount(() => controller.abort());
 
+const unresolved = ref<{
+  chatId: string;
+  revision: number;
+  card: string;
+  action: "create" | "cancel";
+}>();
+
+async function checkReceipt() {
+  const attempt = unresolved.value;
+  if (!attempt || current.value?.id !== attempt.chatId) return;
+  loading.value = true;
+  try {
+    const path = base + "/" + attempt.chatId;
+    const result = await api<{ state: "pending" | "recorded" | "stale" }>(
+      path +
+        "/confirmation/" +
+        attempt.revision +
+        "/" +
+        attempt.card +
+        "/" +
+        attempt.action,
+      undefined,
+      "GET",
+      AbortSignal.timeout(10000),
+    );
+    if (result.state !== "pending") {
+      current.value = await api<Conversation>(
+        path,
+        undefined,
+        "GET",
+        AbortSignal.timeout(10000),
+      );
+    }
+    unresolved.value = undefined;
+    error.value =
+      result.state === "recorded"
+        ? "已找回确认结果，请查看对话中的回执。"
+        : result.state === "pending"
+          ? "暂未查到回执，可以用原确认卡重试。"
+          : "确认卡已更新，请查看当前对话。";
+    await bottom();
+  } catch {
+    error.value = "暂时无法核对确认结果，请恢复连接后查询。";
+  } finally {
+    loading.value = false;
+  }
+}
+
 async function confirmCard(card: string, action: BookingAction) {
   const chat = current.value;
   if (!chat || loading.value || pending.value || card !== chat.turns.at(-1)?.id)
@@ -192,16 +240,32 @@ async function confirmCard(card: string, action: BookingAction) {
   loading.value = true;
   error.value = "";
   try {
-    const reply = await api<Turn>(base + "/" + chat.id + "/confirm", {
-      card,
-      revision: chat.revision,
-      ...action,
-    });
+    const reply = await api<Turn>(
+      base + "/" + chat.id + "/confirm",
+      {
+        card,
+        revision: chat.revision,
+        ...action,
+      },
+      "POST",
+      AbortSignal.timeout(10000),
+    );
+    unresolved.value = undefined;
     chat.turns.push(reply);
     chat.revision++;
     await bottom();
-  } catch (e) {
-    showError(e);
+  } catch (err) {
+    if (err instanceof ApiError && [400, 401, 403, 422].includes(err.status)) {
+      showError(err);
+      return;
+    }
+    unresolved.value = {
+      chatId: chat.id,
+      card,
+      revision: chat.revision,
+      action: action.action,
+    };
+    await checkReceipt();
   } finally {
     loading.value = false;
   }
@@ -466,6 +530,14 @@ function captions(r: ToolResult) {
           </details>
         </section>
       </div>
+      <button
+        v-if="unresolved && unresolved.chatId === current?.id"
+        :disabled="loading"
+        class="plain"
+        @click="checkReceipt"
+      >
+        查询确认结果
+      </button>
       <div class="composer">
         <div class="chat-error" role="alert" v-if="error">{{ error }}</div>
         <div class="suggestions" v-if="turns.length && !pending">

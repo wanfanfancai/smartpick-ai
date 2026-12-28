@@ -11,7 +11,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from backend.core.access import staff
+from backend.core.access import audit, staff
 from backend.core.model_client import MODEL_KEY, _complete
 from backend.core.repository import db, query
 from backend.knowledge import documents as docs
@@ -100,13 +100,13 @@ class Publication(BaseModel):
 
 @router.get("")
 def listing(store_id: int, request: Request):
-    staff(request, store_id)
+    staff(request, store_id, "knowledge_read")
     return docs.documents(store_id)
 
 
 @router.get("/reference")
 def download(store_id: int, request: Request):
-    staff(request, store_id)
+    staff(request, store_id, "knowledge_read")
     return FileResponse(docs.PDF_PATH, media_type="application/pdf", filename="Apple-China.pdf")
 
 
@@ -118,27 +118,39 @@ def upload(
     document: Annotated[UploadFile, File()],
     expires: Annotated[date | None, Form()] = None,
 ):
-    staff(request, store_id)
+    actor = staff(request, store_id, "knowledge_write")
     content = docs.pages(document.filename or "", document.file.read(docs.MAX_BYTES + 1))
-    return docs.import_document(store_id, title, content, expires)
+    with db.begin() as conn:
+        key = docs.import_document(conn, store_id, title, content, expires)
+        audit(conn, request, actor, store_id, "knowledge.upload", key)
+    return key
 
 
 @router.get("/{key}/parts")
 def preview(store_id: int, key: str, request: Request):
-    staff(request, store_id)
+    staff(request, store_id, "knowledge_read")
     return [{k: p[k] for k in ("seq", "page", "body")} for p in docs.parts_for(store_id, key)]
 
 
 @router.patch("/{key}")
 def publish(store_id: int, key: str, request: Request, action: Publication):
-    staff(request, store_id)
-    docs.change_status(store_id, key, action.published)
+    actor = staff(request, store_id, "knowledge_write")
+    with db.begin() as conn:
+        docs.change_status(conn, store_id, key, action.published)
+        audit(
+            conn,
+            request,
+            actor,
+            store_id,
+            "knowledge.publish" if action.published else "knowledge.archive",
+            key,
+        )
     return True
 
 
 @router.post("/{key}/embed")
 def index_document(store_id: int, key: str, request: Request):
-    staff(request, store_id)
+    actor = staff(request, store_id, "knowledge_write")
     parts = docs.parts_for(store_id, key)
     try:
         vectors = embed([p["body"] for p in parts])
@@ -154,12 +166,13 @@ def index_document(store_id: int, key: str, request: Request):
                 s=part["seq"],
             )
         query(conn, "update kb_docs set remote=1 where id=:id", id=key)
+        audit(conn, request, actor, store_id, "knowledge.embed", key)
     return True
 
 
 @router.post("/query")
 def check(store_id: int, request: Request, payload: Question):
-    staff(request, store_id)
+    staff(request, store_id, "knowledge_read")
     start = time.monotonic()
     response = answer(store_id, payload.text, payload.live)
     return dict(**response, ms=round((time.monotonic() - start) * 1000))
@@ -185,7 +198,7 @@ CASES = [
 
 @router.post("/eval")
 def evaluate(store_id: int, request: Request):
-    staff(request, store_id)
+    staff(request, store_id, "knowledge_read")
     output = []
     for question, title, number in CASES:
         hit = answer(store_id, question)["citation"]

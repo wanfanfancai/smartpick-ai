@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, onMounted, ref } from "vue";
+import { api } from "../shared/api";
 import type { Dashboard } from "../shared/types";
-const props = defineProps<{ desk: Dashboard }>();
+const props = defineProps<{ desk: Dashboard; storeId: number }>();
 const report = computed(() => props.desk.insights);
 const stages = computed(() => {
   const r = report.value;
@@ -13,6 +14,39 @@ const stages = computed(() => {
       ] as const)
     : [];
 });
+type Pilot = {
+  queue: {
+    total: number;
+    pending: number;
+    retested: number;
+    reviewed_passed: number;
+    first_response_seconds: number | null;
+  };
+  calls: { attempted: number; fallback: number };
+  oldest_pending_seconds: number | null;
+};
+const pilot = ref<Pilot>();
+const pilotError = ref("");
+const pilotLoading = ref(false);
+async function refreshPilot() {
+  pilotLoading.value = true;
+  pilotError.value = "";
+  try {
+    pilot.value = await api<Pilot>("staff/" + props.storeId + "/pilot");
+  } catch (error) {
+    pilotError.value =
+      error instanceof Error ? error.message : "无法读取试点指标";
+  } finally {
+    pilotLoading.value = false;
+  }
+}
+function duration(value: number | null) {
+  if (value == null) return "—";
+  return value < 60
+    ? Math.round(value) + " 秒"
+    : (value / 60).toFixed(1) + " 分钟";
+}
+onMounted(refreshPilot);
 </script>
 <template>
   <div class="split" v-if="report">
@@ -68,6 +102,26 @@ const stages = computed(() => {
         {{ name
         }}<b>{{ desk.visits.filter((v) => v.status === name).length }} 单</b>
       </div>
+    </section>
+    <section class="box pane">
+      <div class="between">
+        <h3>本店试点指标</h3>
+        <button :disabled="pilotLoading" @click="refreshPilot">刷新指标</button>
+      </div>
+      <p v-if="pilotError" role="alert">{{ pilotError }}</p>
+      <template v-if="pilot">
+        <p>待分类 {{ pilot.queue.pending }} / {{ pilot.queue.total }} 条</p>
+        <p>最长待分类 {{ duration(pilot.oldest_pending_seconds) }}</p>
+        <p>平均首次分类 {{ duration(pilot.queue.first_response_seconds) }}</p>
+        <p>
+          最近复测人工通过 {{ pilot.queue.reviewed_passed }} /
+          {{ pilot.queue.retested }} 条
+        </p>
+        <p>
+          模型规划降级 {{ pilot.calls.fallback }} /
+          {{ pilot.calls.attempted }} 轮
+        </p>
+      </template>
     </section>
   </div>
 </template>

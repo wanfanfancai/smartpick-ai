@@ -1,6 +1,5 @@
 import hashlib
 import os
-import secrets
 import time
 import uuid
 
@@ -9,28 +8,54 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from backend.advisor.guide import evaluate
-from backend.core.access import keys, pin, staff
+from backend.core.access import audit, login_demo, login_employee, revoke, staff
 from backend.core.model_client import MODEL_KEY, _complete
 from backend.core.repository import db, query, rows, store
-from backend.core.schemas import Login, Offer
+from backend.core.schemas import Offer
 
 router = APIRouter()
 
 
+class StaffLogin(BaseModel):
+    username: str = Field(default="", max_length=64)
+    password: str = Field(default="", max_length=128)
+    code: str = Field(default="", max_length=64)
+
+
 @router.post("/api/staff/{store_id}/login")
-def login(store_id: int, payload: Login, response: Response):
-    if not secrets.compare_digest(payload.code.encode(), pin.encode()):
-        raise HTTPException(403, "体验码错误")
-    response.set_cookie(
-        "staff", keys[store(store_id)], httponly=True, samesite="strict", max_age=3600
-    )
-    return True
+def login(store_id: int, payload: StaffLogin, response: Response):
+    store(store_id)
+    response.headers["Cache-Control"] = "no-store"
+    if payload.username:
+        return login_employee(
+            payload.username.strip().lower(), payload.password, store_id, response
+        )
+    return login_demo(payload.code, store_id, response)
+
+
+@router.get("/api/staff/{store_id}/session")
+def session(store_id: int, request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return staff(request, store_id, None).public()
 
 
 @router.post("/api/logout")
-def logout(response: Response):
-    response.delete_cookie("staff")
+def logout(request: Request, response: Response):
+    revoke(request, response)
     return True
+
+
+@router.get("/api/staff/{store_id}/audit")
+def audit_log(store_id: int, request: Request, response: Response):
+    staff(request, store_id, "audit")
+    response.headers["Cache-Control"] = "no-store"
+    with db.connect() as conn:
+        return rows(
+            conn,
+            """select created,username,role,action,target,request_id
+            from staff_audit where store=:s order by created desc,id limit 100""",
+            s=store_id,
+        )
 
 
 @router.get("/api/staff/{store_id}")
@@ -86,9 +111,44 @@ def desk(store_id: int, request: Request):
         )
 
 
+@router.get("/api/staff/{store_id}/pilot")
+def pilot(store_id: int, request: Request):
+    staff(request, store_id)
+    with db.connect() as conn:
+        queue = rows(
+            conn,
+            """select count(*) as total,
+            count(case when h.reason is null then 1 end) as pending,
+            min(case when h.reason is null then h.created end) as oldest_pending,
+            count(case when h.checked is not null then 1 end) as retested,
+            count(case when h.review='accepted' then 1 end) as reviewed_passed,
+            avg(case when a.first_ms is not null then a.first_ms / 1000.0 - h.created end) as first_response_seconds
+            from knowledge_handoffs h left join (
+                select target,min(created) as first_ms from staff_audit
+                where store=:s and action='handoff.classify' group by target
+            ) a on a.target=h.id where h.s=:s""",
+            s=store_id,
+        )[0]
+        calls = rows(
+            conn,
+            """select
+            count(case when mode='Qwen 工具调用' or mode like '%模型异常%' then 1 end) as attempted,
+            count(case when mode like '%模型异常%' then 1 end) as fallback
+            from calls where s=:s""",
+            s=store_id,
+        )[0]
+    now = int(time.time())
+    oldest = queue.pop("oldest_pending")
+    return dict(
+        queue=queue,
+        calls=calls,
+        oldest_pending_seconds=max(0, now - oldest) if oldest is not None else None,
+    )
+
+
 @router.put("/api/staff/{store_id}/offer/{i}")
 def edit(store_id: int, i: int, payload: Offer, request: Request):
-    staff(request, store_id)
+    actor = staff(request, store_id, "offers")
     if payload.discount >= payload.base:
         raise HTTPException(400, "优惠必须低于原价")
     with db.begin() as connection:
@@ -100,6 +160,7 @@ def edit(store_id: int, i: int, payload: Offer, request: Request):
             **payload.model_dump(),
         ).rowcount:
             raise HTTPException(409, "数据已变化，请刷新")
+        audit(connection, request, actor, store_id, "offer.update", str(i))
     return True
 
 
@@ -184,7 +245,7 @@ def notes(store_id: int, visit_id: str, request: Request):
 
 @router.post("/api/staff/{store_id}/notes/{visit_id}")
 def save_note(store_id: int, visit_id: str, payload: FollowUp, request: Request):
-    staff(request, store_id)
+    actor = staff(request, store_id, "visits")
     if not payload.note.strip():
         raise HTTPException(400, "请填写跟进内容")
     with db.begin() as connection:
@@ -198,4 +259,5 @@ def save_note(store_id: int, visit_id: str, payload: FollowUp, request: Request)
             visit_id=visit_id,
         ).rowcount:
             raise HTTPException(404, "预约不存在")
+        audit(connection, request, actor, store_id, "visit.note", visit_id)
     return True

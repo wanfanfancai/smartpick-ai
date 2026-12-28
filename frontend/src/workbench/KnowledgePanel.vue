@@ -4,7 +4,12 @@ import HandoffPanel from "./HandoffPanel.vue";
 import Citation from "../shared/Citation.vue";
 import { api } from "../shared/api";
 
-const props = defineProps<{ storeId: number; live: boolean }>();
+const props = defineProps<{
+  storeId: number;
+  live: boolean;
+  canWrite: boolean;
+  canHandoff: boolean;
+}>();
 const emit = defineEmits<{ message: [text: string] }>();
 const base = "staff/" + props.storeId + "/knowledge";
 const labels = {
@@ -37,7 +42,12 @@ type Check = {
   actual: string;
   ok: boolean;
 };
-const tabs = ["文档管理", "检索测试", "检索评测", "转人工"];
+const tabs = [
+  "文档管理",
+  "检索测试",
+  "检索评测",
+  ...(props.canHandoff ? ["转人工"] : []),
+];
 const tab = ref(0),
   busy = ref(false),
   docs = ref<Doc[]>([]),
@@ -149,7 +159,7 @@ function evaluate() {
     </div>
     <p v-if="busy" role="status">处理中…</p>
     <template v-if="tab === 0">
-      <form @submit.prevent="upload">
+      <form v-if="canWrite" @submit.prevent="upload">
         <strong>导入草稿</strong>
         <input
           required
@@ -186,14 +196,14 @@ function evaluate() {
             {{ selected === d.id ? "收起" : "预览" }}
           </button>
           <button
-            v-if="live && !d.remote && d.status !== 'expired'"
+            v-if="canWrite && live && !d.remote && d.status !== 'expired'"
             :disabled="busy"
             @click="update(d, true)"
           >
             Qwen 向量化
           </button>
           <button
-            v-if="d.status !== 'expired'"
+            v-if="canWrite && d.status !== 'expired'"
             :disabled="busy"
             :class="{ primary: d.status !== 'published' }"
             @click="update(d)"

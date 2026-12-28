@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import logging
 import re
 import time
 import uuid
 from collections.abc import Iterator
+from typing import Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request
@@ -178,13 +180,16 @@ def append_turn(conn, chat: dict, turn: dict, store_id: int, who: str) -> bool:
         ms=turn["ms"],
         tokens=turn["tokens"],
     )
+    selections = [r for r in turn["results"] if r["tool"] in {"recommend", "nearby", "compare"}]
+    if not selections:
+        return True
     query(
         conn,
         "insert into consultations values(:id,:s,:visitor,:focus,:matched,:created)",
         **common,
         visitor=who,
         focus=turn["needs"].get("focus", "综合"),
-        matched=int(any(r["cards"] for r in turn["results"])),
+        matched=int(any(card["product"]["stock"] for r in selections for card in r["cards"])),
         created=int(time.time()),
     )
     return True
@@ -205,6 +210,42 @@ def booking_turn(question: str, chat: dict, result: dict, started: float) -> dic
         tokens=0,
         ms=step["ms"],
     )
+
+
+@router.get("/{chat_id}/confirmation/{revision}/{card}/{action}")
+def confirmation_status(
+    store_id: int,
+    chat_id: str,
+    revision: int,
+    card: str,
+    action: Literal["create", "cancel"],
+    request: Request,
+):
+    with db.connect() as conn:
+        records = rows(
+            conn,
+            """select c.revision as current_revision,t.revision,t.payload
+            from chats c left join chat_turns t
+            on t.chat_id=c.id and (t.revision=:r or t.revision=:next)
+            where c.id=:id and c.s=:s and c.visitor=:visitor order by t.revision""",
+            r=revision,
+            next=revision + 1,
+            id=chat_id,
+            **scope(store_id, request),
+        )
+    if not records:
+        raise HTTPException(404, "未找到本店会话")
+    turns = {r["revision"]: json.loads(r["payload"]) for r in records if r["payload"]}
+    turn = turns.get(revision)
+    if not turn or turn["id"] != card or not turn["results"]:
+        return {"state": "stale"}
+    receipt = turns.get(revision + 1)
+    if receipt and receipt.get("confirmed") == [card, action]:
+        return {"state": "recorded", "receipt": receipt}
+    expected = "confirm" if action == "create" else "cancel"
+    if records[0]["current_revision"] == revision and turn["results"][0]["tool"] == expected:
+        return {"state": "pending"}
+    return {"state": "stale"}
 
 
 @router.post("/{chat_id}/confirm")
@@ -333,8 +374,19 @@ def stream(store_id: int, chat_id: str, request: Request, payload: Turn):
 
     def events():
         try:
-            yield from process(store_id, who, chat, payload, owner(request))
-        except SQLAlchemyError:
+            for frame in process(store_id, who, chat, payload, owner(request)):
+                if frame.startswith('data: {"kind": "error"'):
+                    logging.getLogger("uvicorn.error").warning(
+                        "request_id=%s operation=chat.stream result=revision_conflict",
+                        getattr(request.state, "request_id", ""),
+                    )
+                yield frame
+        except SQLAlchemyError as exc:
+            logging.getLogger("uvicorn.error").warning(
+                "request_id=%s operation=chat.stream result=%s",
+                getattr(request.state, "request_id", ""),
+                type(exc).__name__,
+            )
             yield event("error", "数据暂不可用，刷新后请重试")
 
     return StreamingResponse(

@@ -8,6 +8,8 @@
 !frontend/src/**
 !backend/
 !backend/**
+!scripts/
+!scripts/manage_staff.py
 !reference/
 !reference/**
 frontend/node_modules/

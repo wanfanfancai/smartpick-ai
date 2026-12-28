@@ -6,7 +6,9 @@ services:
     ports: ["127.0.0.1:8765:8765"]
     environment:
       DATABASE_URL: postgresql+psycopg://smartpick:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db/smartpick
-      STAFF_PIN: ${STAFF_PIN:?set STAFF_PIN}
+      STAFF_PIN: ${STAFF_PIN:-2468}
+      SMARTPICK_DEMO_AUTH: ${SMARTPICK_DEMO_AUTH:-0}
+      SMARTPICK_SECURE_COOKIES: ${SMARTPICK_SECURE_COOKIES:-0}
       DASHSCOPE_API_KEY:
       DASHSCOPE_BASE_URL:
     healthcheck:

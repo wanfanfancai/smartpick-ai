@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, StrictBool
 
-from backend.core.access import staff
+from backend.core.access import audit, staff
 from backend.core.repository import db, query, rows
 from backend.knowledge.knowledge import answer
 
@@ -88,7 +88,7 @@ def update(conn, sql: str, **params) -> None:
 
 @router.get("")
 def listing(store_id: int, request: Request):
-    staff(request, store_id)
+    staff(request, store_id, "handoffs")
     with db.connect() as conn:
         items = rows(
             conn,
@@ -103,7 +103,7 @@ def listing(store_id: int, request: Request):
 
 @router.patch("/{key}")
 def classify(store_id: int, key: str, request: Request, payload: Classification):
-    staff(request, store_id)
+    actor = staff(request, store_id, "handoffs")
     with db.begin() as conn:
         record(conn, store_id, key)
         update(
@@ -117,12 +117,13 @@ def classify(store_id: int, key: str, request: Request, payload: Classification)
             reason=payload.reason,
             note=payload.note.strip(),
         )
+        audit(conn, request, actor, store_id, "handoff.classify", key)
     return True
 
 
 @router.post("/{key}/retest")
 def retest(store_id: int, key: str, request: Request, payload: Revision):
-    staff(request, store_id)
+    actor = staff(request, store_id, "handoffs")
     with db.connect() as conn:
         item = record(conn, store_id, key)
     if item["revision"] != payload.revision:
@@ -142,12 +143,13 @@ def retest(store_id: int, key: str, request: Request, payload: Revision):
             id=key,
             v=item["revision"],
         )
+        audit(conn, request, actor, store_id, "handoff.retest", key)
     return True
 
 
 @router.post("/{key}/review")
 def review(store_id: int, key: str, request: Request, payload: Review):
-    staff(request, store_id)
+    actor = staff(request, store_id, "handoffs")
     with db.begin() as conn:
         item = record(conn, store_id, key)
         checked = json.loads(item["checked"]) if item["checked"] else None
@@ -162,4 +164,5 @@ def review(store_id: int, key: str, request: Request, payload: Review):
             v=payload.revision,
             review="accepted" if payload.relevant else "rejected",
         )
+        audit(conn, request, actor, store_id, "handoff.review", key)
     return True

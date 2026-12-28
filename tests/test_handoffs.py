@@ -41,6 +41,7 @@ def test_handoff_from_refusal_to_review():
     assert other.get(QUEUE.replace("/0/", "/1/")).json() == []
     (row,) = staff.get(QUEUE).raise_for_status().json()
     assert row["question"] == turn["question"]
+    assert staff.get("/api/staff/0/pilot").json()["queue"]["pending"] == 1
     task = QUEUE + "/" + row["id"]
     assert (
         other.post(task.replace("/0/", "/1/") + "/retest", json={"revision": 0}).status_code == 404
@@ -76,6 +77,10 @@ def test_handoff_from_refusal_to_review():
             task + "/review", json=dict(relevant=True, revision=row["revision"])
         ).raise_for_status()
         assert staff.get(QUEUE).json()[0]["review"] == "accepted"
+        queue = staff.get("/api/staff/0/pilot").json()["queue"]
+        assert queue["pending"] == 0
+        assert queue["reviewed_passed"] == queue["retested"] == 1
+        assert queue["first_response_seconds"] >= 0
         answered = ask(turn["question"], 1)
         assert any(
             r.get("citation", {}).get("doc") == doc

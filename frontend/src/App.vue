@@ -28,6 +28,7 @@ import "./advisor/advisor.css";
 import TradeIn from "./shopping/TradeIn.vue";
 import FollowUp from "./workbench/FollowUp.vue";
 import KnowledgePanel from "./workbench/KnowledgePanel.vue";
+import AuditPanel from "./workbench/AuditPanel.vue";
 import Insights from "./workbench/Insights.vue";
 import Device from "./shared/Device.vue";
 import ProductCard from "./shopping/ProductCard.vue";
@@ -64,7 +65,12 @@ const nick = ref("");
 const consent = ref(false);
 const key = ref("");
 const mine = ref<Visit[]>([]);
-const admin = ref(false);
+type StaffSession = { username: string; role: string; permissions: string[] };
+const employee = ref<StaffSession>();
+const admin = computed(() => !!employee.value);
+const can = (permission: string) =>
+  employee.value?.permissions.includes(permission) ?? false;
+const username = ref("");
 const pin = ref("");
 const desk = ref<Dashboard>({ visits: [], stats: {} });
 const onlyStock = ref(false);
@@ -75,7 +81,21 @@ const focusedVisit = ref<Visit>();
 const tradeSummary = ref("");
 const turns = ref<{ question: string; answer: string }[]>([]);
 const consumer = ["智能选机", "商品对比", "我的预约", "换新估价", "AI 导购"],
-  staff = ["预约管理", "商品库存", "导购评测", "经营看板", "知识库"];
+  staff = [
+    "预约管理",
+    "商品库存",
+    "导购评测",
+    "经营看板",
+    "知识库",
+    "操作审计",
+  ];
+const staffTabs = computed(() =>
+  staff.filter((_, index) =>
+    can(
+      ["visits", "offers", "desk", "desk", "knowledge_read", "audit"][index]!,
+    ),
+  ),
+);
 const presets = [
   ["6000 以内，拍照好", Camera],
   ["适合玩游戏", Gamepad2],
@@ -108,10 +128,25 @@ const knowledgeRevision = ref(0);
 async function refresh() {
   if (tab.value === staff[4]) knowledgeRevision.value++;
   await load();
-  if (admin.value) desk.value = await api<Dashboard>(work());
-  else mine.value = await api<Visit[]>("mine");
+  if (can("desk")) desk.value = await api<Dashboard>(work());
+  else if (!admin.value) mine.value = await api<Visit[]>("mine");
 }
-onMounted(() => run(refresh));
+onMounted(() =>
+  run(async () => {
+    if (
+      location.hash !== "#advisor" &&
+      sessionStorage.getItem("smartpick-workbench") === "1"
+    ) {
+      try {
+        employee.value = await api<StaffSession>(work() + "/session");
+        tab.value = staffTabs.value[0]!;
+      } catch {
+        sessionStorage.removeItem("smartpick-workbench");
+      }
+    }
+    await refresh();
+  }),
+);
 const reset = () => {
   turns.value = [];
   result.value = null;
@@ -277,10 +312,17 @@ function change(v: Visit, status: string) {
 }
 function login() {
   run(async () => {
-    await api(work() + "/login", { code: pin.value });
-    admin.value = true;
+    const secret = pin.value;
     pin.value = "";
-    tab.value = staff[0];
+    employee.value = await api<StaffSession>(
+      work() + "/login",
+      username.value.trim()
+        ? { username: username.value.trim(), password: secret }
+        : { code: secret },
+    );
+    sessionStorage.setItem("smartpick-workbench", "1");
+    history.replaceState(null, "", location.pathname);
+    tab.value = staffTabs.value[0]!;
     modal.value = "";
     await refresh();
     window.scrollTo(0, 0);
@@ -289,7 +331,8 @@ function login() {
 function logout() {
   run(async () => {
     await api("logout", {});
-    admin.value = false;
+    employee.value = undefined;
+    sessionStorage.removeItem("smartpick-workbench");
     desk.value = { visits: [], stats: {} };
     tab.value = consumer[0];
     reset();
@@ -336,13 +379,13 @@ const specs = {
 <template>
   <header>
     <div class="wrap bar">
-      <button class="brand" @click="go(admin ? staff[0] : consumer[0])">
+      <button class="brand" @click="go(admin ? staffTabs[0]! : consumer[0])">
         <span class="logo"><Sparkles :size="23" fill="white" /></span>SmartPick
         <strong>智选</strong>
       </button>
       <nav>
         <button
-          v-for="t in admin ? staff : consumer"
+          v-for="t in admin ? staffTabs : consumer"
           :disabled="saving || busy"
           :class="{ active: tab === t }"
           @click="go(t)"
@@ -564,7 +607,7 @@ const specs = {
         <h2>{{ tab }}</h2>
         <button class="plain" @click="run(refresh)"><RefreshCw />刷新</button>
       </div>
-      <div class="metrics" v-if="admin">
+      <div class="metrics" v-if="can('desk')">
         <div
           class="box"
           v-for="m in [
@@ -577,12 +620,15 @@ const specs = {
           {{ m[0] }}<strong>{{ m[1] }}</strong>
         </div>
       </div>
-      <Insights v-if="tab === staff[3]" :desk="desk" />
+      <Insights v-if="tab === staff[3]" :desk="desk" :store-id="storeId" />
+      <AuditPanel v-if="tab === staff[5]" :store-id="storeId" />
       <KnowledgePanel
         v-if="tab === staff[4]"
         :key="storeId + '-' + knowledgeRevision"
         :store-id="storeId"
         :live="data.live"
+        :can-write="can('knowledge_write')"
+        :can-handoff="can('handoffs')"
         @message="toast"
       />
       <template v-if="tab === staff[0] || !admin">
@@ -675,11 +721,29 @@ const specs = {
           ><Check v-if="i === storeId" /><ChevronRight v-else /></button
       ></template>
       <form v-else-if="modal === '门店工作台'" @submit.prevent="login">
-        <p>{{ data.stores[storeId] }} · 导购与店长体验入口</p>
+        <p>{{ data.stores[storeId] }} · 员工登录</p>
         <label
-          >门店体验码<input type="password" v-model="pin" required autofocus
-        /></label>
-        <p v-if="data.demo">本地演示码 2468</p>
+          >员工账号
+          <input
+            v-model="username"
+            autocomplete="username"
+            maxlength="64"
+            :required="!data.demo"
+          />
+        </label>
+        <label
+          >{{ data.demo && !username ? "门店体验码" : "密码" }}
+          <input
+            type="password"
+            v-model="pin"
+            autocomplete="current-password"
+            required
+            maxlength="128"
+          />
+        </label>
+        <p v-if="data.demo && !username">
+          演示模式可留空账号，使用配置的体验码。
+        </p>
         <button class="primary">进入工作台</button>
       </form>
       <form v-else-if="modal === '管理商品' && edited" @submit.prevent="save">

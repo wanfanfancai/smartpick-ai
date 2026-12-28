@@ -156,17 +156,19 @@ def initialize():
                     query(conn, "update kb_docs set remote=1 where id=:id", id=key)
 
 
-def import_document(store_id: int, title: str, contents: list[str], expiry: date | None):
+def import_document(conn, store_id: int, title: str, contents: list[str], expiry: date | None):
     if not title.strip() or len(title) > 80:
         raise HTTPException(422, "文档名称需要 1 至 80 字")
     if title.strip() in {REFERENCE, GUIDE}:
         raise HTTPException(422, "系统资料名称不可用于导入")
-    parts = chunks(contents)
     try:
-        with db.begin() as conn:
-            return insert(
-                conn, merchant(store_id), title.strip(), parts, expiry.isoformat() if expiry else ""
-            )
+        return insert(
+            conn,
+            merchant(store_id),
+            title.strip(),
+            chunks(contents),
+            expiry.isoformat() if expiry else "",
+        )
     except IntegrityError as exc:
         raise HTTPException(409, "版本冲突，请刷新重试") from exc
 
@@ -185,29 +187,28 @@ def documents(store_id: int) -> list[dict]:
         return docs
 
 
-def change_status(store_id: int, key: str, publish: bool):
-    with db.begin() as conn:
-        match = rows(
-            conn, "select * from kb_docs where tenant=:t and id=:id", t=merchant(store_id), id=key
-        )
-        if not match:
-            raise HTTPException(404, "文档不存在")
-        doc = match[0]
-        if publish:
-            if doc["expires"] and doc["expires"] < today():
-                raise HTTPException(409, "该版本已过期")
-            query(
-                conn,
-                "update kb_docs set status='archived' where tenant=:t and title=:name and status='published'",
-                t=merchant(store_id),
-                name=doc["title"],
-            )
+def change_status(conn, store_id: int, key: str, publish: bool):
+    match = rows(
+        conn, "select * from kb_docs where tenant=:t and id=:id", t=merchant(store_id), id=key
+    )
+    if not match:
+        raise HTTPException(404, "文档不存在")
+    doc = match[0]
+    if publish:
+        if doc["expires"] and doc["expires"] < today():
+            raise HTTPException(409, "该版本已过期")
         query(
             conn,
-            "update kb_docs set status=:status where id=:id",
-            id=key,
-            status="published" if publish else "archived",
+            "update kb_docs set status='archived' where tenant=:t and title=:name and status='published'",
+            t=merchant(store_id),
+            name=doc["title"],
         )
+    query(
+        conn,
+        "update kb_docs set status=:status where id=:id",
+        id=key,
+        status="published" if publish else "archived",
+    )
 
 
 def parts_for(store_id: int, key: str | None = None) -> list[dict]:

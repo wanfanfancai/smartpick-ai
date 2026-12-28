@@ -7,6 +7,7 @@ import uuid
 from fastapi import APIRouter, Request, Response
 
 from backend.advisor.guide import guide
+from backend.core.access import demo_enabled
 from backend.core.model_client import MODEL_KEY
 from backend.core.repository import db, products, query, slots, store, stores
 from backend.core.schemas import Ask
@@ -22,7 +23,12 @@ def shop(store_id: int, request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     if not request.cookies.get("visitor"):
         response.set_cookie(
-            "visitor", secrets.token_hex(24), httponly=True, samesite="strict", max_age=2592000
+            "visitor",
+            secrets.token_hex(24),
+            httponly=True,
+            samesite="strict",
+            secure=os.getenv("SMARTPICK_SECURE_COOKIES") == "1",
+            max_age=2592000,
         )
     with db.connect() as connection:
         return dict(
@@ -30,7 +36,7 @@ def shop(store_id: int, request: Request, response: Response):
             items=products(connection, store(store_id)),
             slots=slots(connection, store_id),
             live=bool(MODEL_KEY),
-            demo=not os.getenv("STAFF_PIN"),
+            demo=demo_enabled(),
         )
 
 

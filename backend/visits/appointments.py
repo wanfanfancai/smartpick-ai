@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Request
 
-from backend.core.access import owner, staff
+from backend.core.access import audit, owner, staff
 from backend.core.repository import db, rows, store
 from backend.core.schemas import Action, Booking
 from backend.visits.visit_service import create_visit, transition
@@ -33,7 +33,10 @@ def change(store_id: int, id: str, payload: Action, request: Request):
         if not result:
             raise HTTPException(404, "找不到预约")
         visit = result[0]
-        if payload.status != "已取消" or visit["owner"] != owner(request):
-            staff(request, store_id)
+        actor = None
+        if payload.status != "已取消" or visit["owner"] != request.cookies.get("visitor"):
+            actor = staff(request, store_id, "visits")
         transition(connection, visit, payload.status)
+        if actor and visit["status"] != payload.status:
+            audit(connection, request, actor, store_id, "visit." + payload.status, id)
     return True

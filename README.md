@@ -1,6 +1,6 @@
 # SmartPick AI · 消费电子零售助手
 
-SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.7 使用模拟门店、商品和库存，可在本地完整演示。
+SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.9 使用模拟门店、商品和库存，可在本地完整演示。
 
 ![SmartPick AI 导购界面](docs/agent-result-1400.png)
 
@@ -14,7 +14,7 @@ cd smartpick-ai
 ./start.ps1
 ```
 
-打开 [AI 导购](http://127.0.0.1:8765/#advisor)。本机演示工作台的默认体验码为 `2468`，可通过 `STAFF_PIN` 覆盖。SQLite 数据保存在 `var/data/smartpick.db`。
+打开 [AI 导购](http://127.0.0.1:8765/#advisor)。员工工作台默认使用账号登录。只在本机演示时可使用 `./start.ps1 -DemoAuth` 启用体验码，默认 `2468`，可通过 `STAFF_PIN` 覆盖。SQLite 数据保存在 `var/data/smartpick.db`。
 
 ## 两分钟演示
 
@@ -29,6 +29,10 @@ cd smartpick-ai
 ## V0.7 门店接手与知识复测
 
 知识库拒答后，顾客可确认将当前问题转交本店。店员在工作台标记原因，发布资料后可用原问题复测并人工确认引用是否相关。[转交流程与部署验收](docs/07-转门店与复测.md)
+
+## V0.8–V0.9 员工身份、审计与试点指标
+
+员工账号按门店或商户授权，关键操作可在工作台追溯。经营看板展示转化、转人工等待、复测和模型降级。预约确认的响应中断后，顾客端可以查询回执。[账号开通、数据升级与验收](docs/08-09-身份审计与试点.md)
 
 ## 架构与工程取舍
 
@@ -68,5 +72,5 @@ $env:DATABASE_URL = "sqlite:///" + ($bookingTestDb -replace '\\', '/')
 ## 在线模型与部署
 
 - 后端读取 `DASHSCOPE_API_KEY` 和可选的 `DASHSCOPE_BASE_URL`。导购默认使用 `qwen-plus`。在线演示使用虚构咨询和图片，调用可能计费。
-- Docker Compose 使用 PostgreSQL 17。设置 `POSTGRES_PASSWORD` 和 `STAFF_PIN` 后运行 `docker compose up --build`。V0.7 已在独立 Compose 实例上验证 PostgreSQL 17.12、预约幂等、取消、数据库重启后持久化，以及桌面和手机上的门店转交与复测。
-- 工作台使用共享体验码和进程内会话。正式试点还需接入员工身份、门店授权和真实库存，并明确隐私与审计要求。
+- Docker Compose 使用 PostgreSQL 17。设置 `POSTGRES_PASSWORD` 后运行 `docker compose up --build`。V0.7 已在独立 Compose 实例上验证 PostgreSQL 17.12、预约幂等、取消、数据库重启后持久化，以及桌面和手机上的门店转交与复测。
+- 员工会话持久化，演示认证默认关闭。外部试点前需配置 HTTPS、登录限流、真实库存及数据保留策略。
