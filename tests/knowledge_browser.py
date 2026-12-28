@@ -19,7 +19,7 @@ def check(browser, width):
     click("知识库")
     click("检索评测")
     click("运行评测")
-    expect(page.locator(".library h3")).to_contain_text("14 / 14")
+    expect(page.locator(".library h3")).to_contain_text("18 / 18")
     click("文档管理")
     page.locator(".library input[name=title]").fill("雨伞借用")
     page.locator(".library input[type=file]").set_input_files(

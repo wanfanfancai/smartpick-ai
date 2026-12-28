@@ -3,6 +3,8 @@ import os
 
 import httpx
 
+from backend.core.runtime import budget, capacity, operation, retry_read
+
 MODEL_KEY = os.getenv("SMARTPICK_KEY") or os.getenv("DASHSCOPE_API_KEY")
 MODEL_URL = (
     os.getenv("SMARTPICK_URL")
@@ -11,14 +13,25 @@ MODEL_URL = (
 )
 
 
-# Reuse model connections across turns. Only retry failures before a request is sent.
+# Reuse model connections across turns.
 _client = httpx.Client(timeout=httpx.Timeout(10, connect=4))
 atexit.register(_client.close)
 
 
 def _complete(**options) -> httpx.Response:
-    endpoint = MODEL_URL.rstrip("/") + "/chat/completions"
-    try:
-        return _client.post(endpoint, **options)
-    except (httpx.ConnectError, httpx.ConnectTimeout):
-        return _client.post(endpoint, **options)
+    return provider_post("/chat/completions", **options)
+
+
+def provider_post(path: str, **options) -> httpx.Response:
+    with operation("model" + path) as span:
+
+        def attempt():
+            with capacity():
+                response = _client.post(
+                    MODEL_URL.rstrip("/") + path, timeout=min(10, budget().remaining()), **options
+                )
+                span.set_attribute("http_status", response.status_code)
+                response.raise_for_status()
+                return response
+
+        return retry_read(attempt)

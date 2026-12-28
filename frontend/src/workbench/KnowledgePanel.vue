@@ -36,7 +36,28 @@ type Reply = {
   ms: number;
   tokens: number;
 };
+type Report = {
+  samples: number;
+  answerable: number;
+  answered: number;
+  recall3: number;
+  grounded: number | null;
+  refusal: number;
+  false_refusal: number;
+  ms: number;
+  degraded: number;
+  rows: Check[];
+};
+const report = ref<Report>();
+function percent(rate: number | null) {
+  return rate === null ? "—" : (100 * rate).toFixed(1) + "%";
+}
 type Check = {
+  retrieved: boolean;
+  answerable: boolean;
+  grounded: boolean;
+  refused: boolean;
+  ms: number;
   question: string;
   expected: string;
   actual: string;
@@ -130,7 +151,8 @@ function ask() {
 }
 function evaluate() {
   run(async () => {
-    checks.value = await api<Check[]>(base + "/eval", {});
+    report.value = await api<Report>(base + "/report", {});
+    checks.value = report.value.rows;
   });
 }
 </script>
@@ -250,16 +272,27 @@ function evaluate() {
       <form @submit.prevent="evaluate">
         <strong>本地检索回归</strong
         ><button class="primary" :disabled="busy">运行评测</button>
-        <small
-          >核对首条命中的文档和片段，以及无依据时能否拒答。使用当前生效资料。</small
-        >
+        <small>使用当前生效资料，按预设关键短语核对回答和引文。</small>
       </form>
       <h3 v-if="checks.length">
         通过 {{ checks.filter((c) => c.ok).length }} / {{ checks.length }}
       </h3>
+      <p v-if="report && checks.length">
+        可答 {{ report.answerable }} 题 · 已答 {{ report.answered }} 题 ·
+        Recall@3 {{ percent(report.recall3) }} · 依据正确率
+        {{ percent(report.grounded) }} · 应拒答命中率
+        {{ percent(report.refusal) }} · 误拒答率
+        {{ percent(report.false_refusal) }} · {{ report.ms }} ms · 降级
+        {{ report.degraded }} 次
+      </p>
       <article v-for="c in checks" :key="c.question">
         <strong>{{ c.ok ? "✓ 通过" : "需检查" }} · {{ c.question }}</strong
-        ><small>实际 {{ c.actual }} · 预期 {{ c.expected }}</small>
+        ><small
+          >实际 {{ c.actual }} · 预期 {{ c.expected }} ·
+          {{ c.answerable ? (c.retrieved ? "已召回" : "漏召回") : "应拒答" }} ·
+          {{ c.refused ? "拒答" : c.grounded ? "依据匹配" : "依据未匹配" }} ·
+          {{ c.ms }} ms</small
+        >
       </article>
     </template>
     <HandoffPanel

@@ -8,7 +8,8 @@ from functools import lru_cache
 
 import httpx
 
-from backend.core.model_client import MODEL_KEY, MODEL_URL, _client
+from backend.core.model_client import MODEL_KEY, provider_post
+from backend.core.runtime import operation
 from backend.knowledge.documents import GUIDE, REFERENCE, parts_for
 from backend.knowledge.policies import POLICIES
 
@@ -54,8 +55,8 @@ def embed(texts: list[str]) -> list[list[float]]:
     vectors = []
     for start in range(0, len(texts), 8):
         batch = texts[start : start + 8]
-        response = _client.post(
-            MODEL_URL.rstrip("/") + "/embeddings",
+        response = provider_post(
+            "/embeddings",
             headers={"Authorization": "Bearer " + MODEL_KEY},
             json={"model": EMBED_MODEL, "input": batch, "dimensions": 256},
         )
@@ -100,6 +101,7 @@ def vector_similarity(a, b):
     return numerator / (math.sqrt(sum(x * x for x in a) * sum(y * y for y in b)) or 1)
 
 
+@operation("rag.search")
 def search(store_id: int, question: str, live: bool = False) -> dict:
     corpus = parts_for(store_id)
     q = tokens(question)
@@ -140,11 +142,16 @@ def search(store_id: int, question: str, live: bool = False) -> dict:
     candidates = []
     asked = re.search(r"(?:iphone|苹果)?(1[0-9](?:promax|pro|e)?|air)(?!\d)", normalize(question))
     official = bool(re.search("官网|直营|apple ?store|官方", question, re.I))
+    specs = asked and re.search(
+        "刷新率|视频播放|厚度|重量|芯片|屏幕尺寸|防尘|抗水", normalize(question)
+    )
     for i, rrf in fused.items():
         p = corpus[i]
         reference = p["title"] == REFERENCE
         raw = p["body"].split("资料来源")[0]
         content = raw
+        if specs and reference and p["page"] > 3:
+            continue
         if reference:
             content = "\n".join(raw.splitlines()[1:2] + raw.splitlines()[3:])
             if p["page"] == 7 and not official:

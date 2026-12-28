@@ -15,9 +15,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StrictBool, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
+from backend.advisor import preferences
 from backend.advisor.advisor import MODEL, AgentState, agent, stream_advice, trace
 from backend.core.access import owner
 from backend.core.repository import db, query, rows, store
+from backend.core.runtime import operation
 from backend.knowledge.handoffs import enqueue, submitted
 from backend.knowledge.knowledge_search import NO_ANSWER
 from backend.visits import booking
@@ -202,6 +204,7 @@ def booking_turn(question: str, chat: dict, result: dict, started: float) -> dic
         id=uuid.uuid4().hex,
         question=question,
         needs=turns[-1]["needs"] if turns else {},
+        overrides=preferences.overrides(turns),
         results=[result],
         mode="预约服务",
         model=None,
@@ -249,6 +252,7 @@ def confirmation_status(
 
 
 @router.post("/{chat_id}/confirm")
+@operation("booking.confirm")
 def confirm(store_id: int, chat_id: str, request: Request, payload: booking.Confirmation):
     started = time.monotonic()
     with db.begin() as conn:
@@ -312,9 +316,9 @@ def process(store_id: int, who: str, chat: dict, payload: Turn, visitor_id: str)
     state: AgentState = {
         "store_id": store_id,
         "message": payload.text,
-        "needs": turns[-1]["needs"] if turns else {},
+        "needs": preferences.effective(store_id, who, turns),
         "previous": previous,
-        "context": [t["question"] for t in turns[-4:]],
+        "context": [t["question"] for t in turns[-32:]],
         "live": payload.live,
     }
     yield event("status", "正在理解本轮需求")
@@ -351,6 +355,7 @@ def process(store_id: int, who: str, chat: dict, payload: Turn, visitor_id: str)
         id=uuid.uuid4().hex,
         question=payload.text,
         needs=state["needs"],
+        overrides={**preferences.overrides(turns), **state["changes"]},
         results=state["results"],
         mode=state["mode"],
         model=MODEL if state["mode"] == "Qwen 工具调用" else None,

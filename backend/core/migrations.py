@@ -19,6 +19,12 @@ MIGRATIONS = {
         "create index staff_audit_store on staff_audit(store,created)",
         "create index staff_audit_target on staff_audit(store,target,action,created)",
     ),
+    2: (
+        """create table preferences (
+        merchant int not null, visitor text not null, version text not null,
+        updated bigint not null, expires bigint not null, settings text not null,
+        enabled int not null check(enabled in (0,1)), primary key(merchant,visitor))""",
+    ),
 }
 
 

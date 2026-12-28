@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Preferences from "./Preferences.vue";
 import BookingCard from "./BookingCard.vue";
 import Citation from "../shared/Citation.vue";
 import { computed, ref, onMounted, onBeforeUnmount, nextTick } from "vue";
@@ -369,6 +370,7 @@ function captions(r: ToolResult) {
       >
         <Plus />新建对话
       </button>
+      <Preferences :store-id="storeId" :key="storeId" />
       <div class="rail-label">本店历史会话</div>
       <p v-if="!chats.length">发起咨询后，可随时回到这里继续聊。</p>
       <div

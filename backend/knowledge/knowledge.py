@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from backend.core.access import audit, staff
 from backend.core.model_client import MODEL_KEY, _complete
 from backend.core.repository import db, query
+from backend.core.runtime import operation
 from backend.knowledge import documents as docs
 from backend.knowledge.knowledge_search import NO_ANSWER, REMOTE_ERRORS, embed, search, tokens
 from backend.knowledge.policies import POLICIES
@@ -24,14 +25,26 @@ router = APIRouter(prefix="/api/staff/{store_id}/knowledge")
 def answer(store_id: int, message: str, live: bool = False) -> dict:
     clean = re.sub(r"\S+@\S+|\d{7,}", "[已隐藏]", message.strip())
     clean = re.sub(r"^(查资料|查文档|知识库)[：:，\s]*", "", clean)
-    result = search(store_id, clean, live)
+    with operation("rag.answer") as span:
+        result = search(store_id, clean, live)
+        response = extract_answer(store_id, clean, live, result)
+        hit = response["citation"]
+        span.set_attribute("mode", response["mode"])
+        span.set_attribute("answered", bool(hit))
+        if hit:
+            for key in ("doc", "version", "seq"):
+                span.set_attribute(key, hit[key])
+        return response
+
+
+def extract_answer(store_id: int, clean: str, live: bool, result: dict) -> dict:
     response = dict(answer=NO_ANSWER, source="", citation=None, tokens=0, mode=result["mode"])
     if not result["hits"]:
         return response
     hit = result["hits"][0]
     body = hit["body"]
     candidate = body
-    if live and MODEL_KEY and hit["remote"]:
+    if live and MODEL_KEY and hit["remote"] and len(body.encode()) <= 4096:
         try:
             request = _complete(
                 headers={"Authorization": "Bearer " + MODEL_KEY},
@@ -176,39 +189,3 @@ def check(store_id: int, request: Request, payload: Question):
     start = time.monotonic()
     response = answer(store_id, payload.text, payload.live)
     return dict(**response, ms=round((time.monotonic() - start) * 1000))
-
-
-CASES = [
-    ("预约怎么改期？", docs.GUIDE, 1),
-    ("预约要付定金吗？", docs.GUIDE, 2),
-    ("如何验机？", docs.GUIDE, 3),
-    ("优惠券可以叠加吗？", docs.GUIDE, 4),
-    ("门店能退货吗？", docs.GUIDE, 5),
-    ("iPhone 17 刷新率是多少", docs.REFERENCE, 1),
-    ("iPhone Air 厚度", docs.REFERENCE, 2),
-    ("iPhone 16 视频播放", docs.REFERENCE, 3),
-    ("电池长期存放", docs.REFERENCE, 4),
-    ("安卓迁移联系人", docs.REFERENCE, 5),
-    ("Apple 旧机在线估价和店内金额会不同吗", docs.REFERENCE, 6),
-    ("Apple Store 退货期限", docs.REFERENCE, 7),
-    ("火星天气预报", None, None),
-    ("门店停车费多少", None, None),
-]
-
-
-@router.post("/eval")
-def evaluate(store_id: int, request: Request):
-    staff(request, store_id, "knowledge_read")
-    output = []
-    for question, title, number in CASES:
-        hit = answer(store_id, question)["citation"]
-        actual = (hit["title"], hit["seq"]) if hit else (None, None)
-        output.append(
-            dict(
-                question=question,
-                expected=f"{title} #{number}" if title else "拒答",
-                actual=f"{actual[0]} #{actual[1]}" if hit else "拒答",
-                ok=actual == (title, number),
-            )
-        )
-    return output

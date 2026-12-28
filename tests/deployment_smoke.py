@@ -13,6 +13,10 @@ def smoke(base_url: str, db_container: str) -> None:
     with httpx.Client(base_url=base_url, timeout=15) as client:
         assert "SmartPick" in client.get("/").raise_for_status().text
         client.get("/api/shop/0").raise_for_status()
+        prefs = "/api/shop/0/preferences"
+        saved = client.put(prefs, json={"consent": True, "budget": 6500}).raise_for_status().json()
+        assert client.get("/api/shop/1/preferences").json() == saved
+        assert client.get("/api/shop/2/preferences").json() is None
         path = "/api/shop/0/chats"
         chat = client.post(path).raise_for_status().json()["id"]
         path += "/" + chat
@@ -44,6 +48,10 @@ def smoke(base_url: str, db_container: str) -> None:
             time.sleep(1)
         (record,) = response.raise_for_status().json()
         assert record["id"] == visit["id"] and record["status"] == "已取消"
+        assert client.get(prefs).json() == saved
+        assert not client.post(prefs + "/revoke").raise_for_status().json()["active"]
+        client.delete(prefs).raise_for_status()
+        assert client.get(prefs).json() is None
         assert client.get(path).raise_for_status().json()["revision"] == 4
         client.post("/api/staff/0/login", json={"code": os.environ["STAFF_PIN"]}).raise_for_status()
         staff_visits = client.get("/api/staff/0").raise_for_status().json()["visits"]
