@@ -20,7 +20,7 @@ def create_app() -> FastAPI:
     workflow.cleanup()
     documents.initialize()
     handoffs.initialize()
-    application = FastAPI(title="SmartPick", version="0.15.1")
+    application = FastAPI(title="SmartPick", version="0.16.0")
 
     application.add_exception_handler(RequestValidationError, invalid_request)
     application.add_exception_handler(chat_repository.ChatNotFound, conversations.not_found)

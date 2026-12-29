@@ -13,6 +13,13 @@ from urllib.parse import urlsplit
 import httpx
 
 HOLDOUT = (
+    ("紫杉存包时间多久", None, None, "", ()),
+    ("iPhone 17 Pro Max 刷新率", None, None, "", ()),
+    ("预约体验收费吗", "guide", 2, "预约体验免费", ()),
+    ("优惠券叠加资格", "guide", 4, "叠加资格请向门店确认", ()),
+    ("电池长期存放电量", "reference", 4, "约 50%", ()),
+    ("iPhone 16 视频播放时间", "reference", 3, "最长可达 22 小时", ()),
+    ("青屿寄存周末几点开放", "青屿寄存说明", 1, "10:30", ()),
     ("这款厚度是多少？", "reference", 2, "5.64 毫米", ("在看 iPhone Air",)),
     ("那退货期限呢？", "reference", 7, "14 个自然日", ("Apple Store 退货政策",)),
     ("iPhone 16e 视频播放多久", None, None, "", ()),
@@ -57,12 +64,11 @@ def provider_ranker(client: httpx.Client, usage: list[int | None]) -> Callable:
     return rank
 
 
-def run(args, ranker):
+def prepare_suites():
     from backend.core.migrations import migrate
     from backend.core.repository import db
     from backend.knowledge import documents as docs
-    from backend.knowledge.evaluation import CASES, evaluate_case, snapshot_id, summarize
-    from backend.knowledge.knowledge_search import embed, rewrite
+    from backend.knowledge.evaluation import CASES
 
     migrate()
     docs.initialize()
@@ -80,6 +86,15 @@ def run(args, ranker):
             local_only=True,
         )
         docs.change_status(conn, 0, key, True)
+        docs.insert(
+            conn,
+            0,
+            "星砂寄存",
+            [(1, "失效资料星砂寄存凭条有效期为三天。")],
+            expiry="2020-01-01",
+            seed=True,
+        )
+        docs.insert(conn, 0, "紫杉存包", [(1, "紫杉存包时间为三天。")], store_scope=1, seed=True)
     corpus = docs.parts_for(0)
     suites = {
         "regression": [(*case, ()) for case in CASES],
@@ -94,6 +109,16 @@ def run(args, ranker):
             for q, title, seq, phrase, previous in HOLDOUT
         ],
     }
+    return corpus, suites
+
+
+def run(args, ranker):
+    from backend.core.repository import db
+    from backend.knowledge import documents as docs
+    from backend.knowledge.evaluation import CASES, evaluate_case, snapshot_id, summarize
+    from backend.knowledge.knowledge_search import embed, rewrite
+
+    corpus, suites = prepare_suites()
     variants = {
         "bm25": dict(strategy="bm25", rerank=False),
         "sparse_rrf20": dict(strategy="sparse", rrf_constant=20),

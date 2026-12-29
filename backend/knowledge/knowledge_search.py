@@ -196,6 +196,7 @@ def search(
     rerank: bool = True,
     vector: list[float] | None = None,
     semantic_ranker: Callable | None = None,
+    top_k: Literal[3, 5] = 3,
 ) -> dict:
     channel = channel_for(question)
     if corpus is None:
@@ -387,6 +388,6 @@ def search(
                 continue
             result["hits"].append(hit)
             parents.add(parent)
-            if len(result["hits"]) == 3:
+            if len(result["hits"]) == top_k:
                 break
     return result

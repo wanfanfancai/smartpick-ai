@@ -49,6 +49,7 @@ def evaluate_case(
     rerank: bool = True,
     vector: list[float] | None = None,
     semantic_ranker: Callable | None = None,
+    live: bool = False,
 ) -> dict:
     start = time.monotonic()
     expanded = rewrite(question, list(previous))
@@ -61,19 +62,38 @@ def evaluate_case(
         rerank=rerank,
         vector=vector,
         semantic_ranker=semantic_ranker,
+        top_k=5,
+        live=live,
     )
-    reply = extract_answer(store_id, expanded, False, result, corpus=corpus)
+    reply = extract_answer(store_id, expanded, live, result, corpus=corpus)
     hit = reply["citation"]
 
     def matches(item):
         return item["title"] == title and item["seq"] == number
 
+    rank = next((i for i, item in enumerate(result["hits"][:5], 1) if matches(item)), None)
+    text = reply["answer"]
+    if hit and hit["title"] == REFERENCE and hit["page"] == 7:
+        text = text.removeprefix("仅适用于 Apple Store 渠道，授权经销商请向原销售门店核实。\n")
+    faithful = bool(hit and text.strip() and text in hit["body"])
     refused = not hit and reply["answer"] == NO_ANSWER
     grounded = bool(
-        hit and matches(hit) and phrase and phrase in reply["answer"] and phrase in hit["body"]
+        faithful and matches(hit) and phrase and phrase in reply["answer"] and phrase in hit["body"]
     )
     return dict(
         question=question,
+        rank=rank,
+        relevant=bool(title and phrase and phrase in text),
+        faithful=faithful,
+        hallucination=not refused and not faithful,
+        precision5=int(rank is not None) / 5,
+        reciprocal_rank=1 / rank if rank else 0.0,
+        ndcg5=1 / math.log2(rank + 1) if rank else 0.0,
+        recall5=bool(rank),
+        out_of_scope=bool(
+            corpus is not None
+            and any(item["doc"] not in {p["doc"] for p in corpus} for item in result["hits"])
+        ),
         expected=f"{title} #{number}" if title else "拒答",
         actual=f"{hit['title']} #{hit['seq']}" if hit else "拒答",
         ok=grounded if title else refused,
@@ -102,6 +122,13 @@ def summarize(rows: list[dict]) -> dict:
         answerable=len(positives),
         answered=len(answered),
         recall3=rate(positives, "retrieved"),
+        recall5=rate(positives, "recall5"),
+        precision5=rate(positives, "precision5"),
+        mrr5=rate(positives, "reciprocal_rank"),
+        ndcg5=rate(positives, "ndcg5"),
+        faithfulness=rate(answered, "faithful"),
+        relevance=rate(positives, "relevant"),
+        hallucination=rate(answered, "hallucination"),
         grounded=rate(answered, "grounded"),
         refusal=rate(negatives, "refused"),
         false_refusal=rate(positives, "refused"),

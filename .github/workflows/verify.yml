@@ -21,6 +21,16 @@ jobs:
           node-version: "24"
       - run: python -m pip install -r backend/requirements.txt ruff
       - run: ruff check backend tests scripts
+      - name: Offline Agent and RAG regression gate
+        run: python -m scripts.quality
+      - name: Archive evaluation and baseline differences
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-offline
+          path: var/quality/offline/*.json
+          if-no-files-found: error
+          retention-days: 14
       - run: python -m pytest -q
       - run: npm ci --prefix frontend
       - run: npm run build --prefix frontend
