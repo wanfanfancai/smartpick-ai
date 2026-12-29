@@ -15,6 +15,7 @@ const loading = ref(false);
 const error = ref("");
 const labels: Record<string, string> = {
   "offer.update": "更新商品",
+  "stock.import": "导入库存",
   "visit.note": "添加预约备注",
   "knowledge.upload": "上传资料",
   "knowledge.publish": "发布资料",

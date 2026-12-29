@@ -1,5 +1,7 @@
 import atexit
+import json
 import os
+from collections.abc import Iterator
 
 import httpx
 
@@ -19,22 +21,39 @@ _client = httpx.Client(timeout=httpx.Timeout(10, connect=4))
 atexit.register(_client.close)
 
 
-def _complete(**options) -> httpx.Response:
-    return provider_post("/chat/completions", **options)
+def enabled() -> bool:
+    return bool(MODEL_KEY)
 
 
-def provider_post(path: str, **options) -> httpx.Response:
+def _headers() -> dict[str, str]:
+    if not MODEL_KEY:
+        raise ValueError("model unavailable")
+    return {"Authorization": "Bearer " + MODEL_KEY}
+
+
+def complete(*, json: dict) -> dict:
+    return _post("/chat/completions", json)
+
+
+def embeddings(*, json: dict) -> dict:
+    return _post("/embeddings", json)
+
+
+def _post(path: str, payload: dict) -> dict:
+    headers = _headers()
     with operation("model" + path) as span:
-
         count = 0
         kind = "embedding" if path == "/embeddings" else "generation"
 
         def attempt():
             nonlocal count
             count += 1
-            with capacity(), metered(options["json"]["model"], kind, count) as call:
+            with capacity(), metered(payload["model"], kind, count) as call:
                 response = _client.post(
-                    MODEL_URL.rstrip("/") + path, timeout=min(10, budget().remaining()), **options
+                    MODEL_URL.rstrip("/") + path,
+                    timeout=min(10, budget().remaining()),
+                    headers=headers,
+                    json=payload,
                 )
                 span.set_attribute("http_status", response.status_code)
                 call.span.set_attribute("http_status", response.status_code)
@@ -44,8 +63,9 @@ def provider_post(path: str, **options) -> httpx.Response:
                     except (ValueError, AttributeError):
                         pass
                 response.raise_for_status()
-                call.usage = response.json().get("usage")
-                return response
+                data = response.json()
+                call.usage = data.get("usage")
+                return data
 
         try:
             return retry_read(attempt)
@@ -53,3 +73,41 @@ def provider_post(path: str, **options) -> httpx.Response:
             budget().degraded = True
             span.set_attribute("degraded", True)
             raise
+
+
+def stream(payload: dict) -> Iterator[str | int]:
+    """Yield content deltas and reported token totals. Never replay a partial stream."""
+    headers = _headers()
+    with (
+        operation("model.stream"),
+        capacity(),
+        metered(payload["model"], "generation") as call,
+        _client.stream(
+            "POST",
+            MODEL_URL.rstrip("/") + "/chat/completions",
+            json={**payload, "stream": True, "stream_options": {"include_usage": True}},
+            timeout=min(10, budget().remaining()),
+            headers=headers,
+        ) as response,
+    ):
+        call.span.set_attribute("http_status", response.status_code)
+        response.raise_for_status()
+        for line in response.iter_lines():
+            if not budget().remaining():
+                raise httpx.ReadTimeout("expired")
+            if not line.startswith("data:"):
+                continue
+            value = line[5:].strip()
+            if value == "[DONE]":
+                return
+            data = json.loads(value)
+            if data.get("usage"):
+                call.usage = data["usage"]
+                yield int(data["usage"]["total_tokens"])
+            for choice in data.get("choices", []):
+                if content := choice["delta"].get("content"):
+                    if not isinstance(content, str):
+                        raise ValueError("invalid model delta")
+                    call.token()
+                    yield content
+        raise httpx.RemoteProtocolError("incomplete model stream")

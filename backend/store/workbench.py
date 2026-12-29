@@ -8,10 +8,9 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from backend.advisor.guide import evaluate
+from backend.core import model_client
 from backend.core.access import audit, login_demo, login_employee, revoke, staff
-from backend.core.model_client import MODEL_KEY, _complete
 from backend.core.repository import db, query, rows, store
-from backend.core.schemas import Offer
 from backend.core.security import safe_model_text, security_event
 
 router = APIRouter()
@@ -149,28 +148,10 @@ def pilot(store_id: int, request: Request):
     )
 
 
-@router.put("/api/staff/{store_id}/offer/{i}")
-def edit(store_id: int, i: int, payload: Offer, request: Request):
-    actor = staff(request, store_id, "offers")
-    if payload.discount >= payload.base:
-        raise HTTPException(400, "优惠必须低于原价")
-    with db.begin() as connection:
-        if not query(
-            connection,
-            "update offers set base=:base,discount=:discount,stock=:stock,v=v+1 where i=:i and s=:s and v=:v",
-            s=store_id,
-            i=i,
-            **payload.model_dump(),
-        ).rowcount:
-            raise HTTPException(409, "数据已变化，请刷新")
-        audit(connection, request, actor, store_id, "offer.update", str(i))
-    return True
-
-
 @router.post("/api/staff/{store_id}/eval")
 def run(store_id: int, request: Request, live: bool = False):
     staff(request, store_id)
-    if live and not MODEL_KEY:
+    if live and not model_client.enabled():
         raise HTTPException(400, "未配置模型")
     return evaluate(live)
 
@@ -195,11 +176,10 @@ def draft(store_id: int, visit_id: str, request: Request):
         "mode": "本地模板",
         "text": f"您好，关于您关注的{focus}，我们可以在门店一起对比体验。您还希望现场了解哪些功能？",
     }
-    if not MODEL_KEY:
+    if not model_client.enabled():
         return fallback
     try:
-        response = _complete(
-            headers={"Authorization": "Bearer " + MODEL_KEY},
+        data = model_client.complete(
             json={
                 "model": os.getenv("SMARTPICK_MODEL", "qwen-plus"),
                 "enable_thinking": False,
@@ -212,8 +192,6 @@ def draft(store_id: int, visit_id: str, request: Request):
                 ],
             },
         )
-        response.raise_for_status()
-        data = response.json()
         content = safe_model_text(data["choices"][0]["message"]["content"].strip())
         if (
             not content

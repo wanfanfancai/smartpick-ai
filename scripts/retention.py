@@ -4,7 +4,7 @@ import argparse
 import json
 import time
 
-from backend.advisor.conversations import purge_chat
+from backend.advisor.chat_repository import purge_chat
 from backend.core.repository import db, query, rows
 
 DAY = 86_400

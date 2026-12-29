@@ -7,7 +7,7 @@ import httpx
 from langgraph.graph import END, START, StateGraph
 from pydantic import ConfigDict, Field
 
-from backend.core.model_client import MODEL_KEY, _complete
+from backend.core import model_client
 from backend.core.schemas import Needs
 from backend.core.security import redact, suspicious
 
@@ -87,11 +87,10 @@ def extract(state: State) -> State:
     patch = parse(message)
     mode = "本地规则"
     usage = 0
-    if state.get("live") and MODEL_KEY and not suspicious(message):
+    if state.get("live") and model_client.enabled() and not suspicious(message):
         try:
             clean = redact(message)
-            response = _complete(
-                headers={"Authorization": "Bearer " + MODEL_KEY},
+            data = model_client.complete(
                 json=dict(
                     model=os.getenv("SMARTPICK_MODEL", "qwen-plus"),
                     temperature=0,
@@ -106,8 +105,6 @@ def extract(state: State) -> State:
                     ],
                 ),
             )
-            response.raise_for_status()
-            data = response.json()
             needs = ExtractedNeeds.model_validate_json(data["choices"][0]["message"]["content"])
             patch.update(needs.model_dump(exclude_none=True))
             # Explicit removal of a limit takes precedence over model-generated defaults.

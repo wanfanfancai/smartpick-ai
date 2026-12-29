@@ -7,9 +7,10 @@ import uuid
 from fastapi import APIRouter, Request, Response
 
 from backend.advisor.guide import guide
+from backend.core import model_client
 from backend.core.access import demo_enabled, visitor_token
-from backend.core.model_client import MODEL_KEY
-from backend.core.repository import db, products, query, slots, store, stores
+from backend.core.inventory import products
+from backend.core.repository import db, query, slots, store, stores
 from backend.core.schemas import Ask
 from backend.core.security import redact, require_safe_question
 from backend.knowledge.knowledge import answer
@@ -36,7 +37,7 @@ def shop(store_id: int, request: Request, response: Response):
             stores=stores,
             items=products(connection, store(store_id)),
             slots=slots(connection, store_id),
-            live=bool(MODEL_KEY),
+            live=model_client.enabled(),
             demo=demo_enabled(),
         )
 

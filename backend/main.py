@@ -4,13 +4,13 @@ from fastapi import FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.staticfiles import StaticFiles
 
-from backend.advisor import conversations, preferences, workflow
+from backend.advisor import chat_repository, conversations, preferences, workflow
 from backend.core.migrations import migrate
 from backend.core.repository import initialize
 from backend.core.security import invalid_request
 from backend.core.traffic import Traffic
 from backend.knowledge import documents, evaluation, handoffs, knowledge
-from backend.store import retail, shop, workbench
+from backend.store import offers, retail, shop, workbench
 from backend.visits import appointments
 
 
@@ -20,12 +20,14 @@ def create_app() -> FastAPI:
     workflow.cleanup()
     documents.initialize()
     handoffs.initialize()
-    application = FastAPI(title="SmartPick", version="0.15.0")
+    application = FastAPI(title="SmartPick", version="0.15.1")
 
     application.add_exception_handler(RequestValidationError, invalid_request)
+    application.add_exception_handler(chat_repository.ChatNotFound, conversations.not_found)
     application.add_middleware(Traffic)
     for module in (
         shop,
+        offers,
         appointments,
         workbench,
         retail,

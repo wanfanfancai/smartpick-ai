@@ -4,7 +4,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
-from backend.store import retail
 
 
 @pytest.mark.parametrize(
@@ -23,8 +22,8 @@ def test_reject_photo_before_upload(monkeypatch):
     def forbidden(**kwargs):
         raise AssertionError("unapproved image reached external service")
 
-    monkeypatch.setattr(retail, "MODEL_KEY", "mock")
-    monkeypatch.setattr(retail, "_complete", forbidden)
+    monkeypatch.setattr("backend.core.model_client.MODEL_KEY", "mock")
+    monkeypatch.setattr("backend.core.model_client.complete", forbidden)
     client = TestClient(app)
     for consent in (True, False):
         assert (

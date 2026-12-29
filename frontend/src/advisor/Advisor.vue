@@ -615,7 +615,7 @@ function captions(r: ToolResult) {
         <form class="chat-form" @submit.prevent="send(input)">
           <textarea
             v-model="input"
-            :disabled="!!pending"
+            :disabled="!!pending || loading || stopping"
             placeholder="告诉我你想怎么用手机…"
             maxlength="350"
             aria-label="对话输入"
@@ -626,7 +626,7 @@ function captions(r: ToolResult) {
           />
           <button
             class="primary"
-            :disabled="!input.trim() || !!pending || loading"
+            :disabled="!input.trim() || !!pending || loading || stopping"
             aria-label="发送消息"
           >
             <ArrowUp />

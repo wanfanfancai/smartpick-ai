@@ -13,8 +13,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy.exc import IntegrityError
 
+from backend.core import model_client
 from backend.core.access import audit, staff
-from backend.core.model_client import MODEL_KEY, _complete
 from backend.core.repository import db, query
 from backend.core.runtime import operation
 from backend.core.security import redact, require_safe_question, safe_model_text
@@ -60,10 +60,9 @@ def extract_answer(
     hit = result["hits"][0]
     body = hit["body"]
     candidate = body
-    if live and MODEL_KEY and hit["remote"] and len(body.encode()) <= 4096:
+    if live and model_client.enabled() and hit["remote"] and len(body.encode()) <= 4096:
         try:
-            request = _complete(
-                headers={"Authorization": "Bearer " + MODEL_KEY},
+            data = model_client.complete(
                 json={
                     "model": os.getenv("SMARTPICK_MODEL", "qwen-plus"),
                     "temperature": 0,
@@ -84,8 +83,6 @@ def extract_answer(
                     ],
                 },
             )
-            request.raise_for_status()
-            data = request.json()
             response["tokens"] = int(data.get("usage", {}).get("total_tokens", 0))
             quoted = json.loads(data["choices"][0]["message"]["content"])["quote"]
             if isinstance(quoted, str) and not quoted.strip():

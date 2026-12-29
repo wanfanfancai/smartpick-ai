@@ -1,6 +1,6 @@
 # SmartPick AI · 消费电子零售助手
 
-SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.15 使用模拟门店、商品和库存，可在本地完整演示。
+SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.15.1 使用模拟门店、商品和库存，可在本地完整演示。
 
 ![SmartPick AI 导购界面](docs/agent-result-1400.png)
 
@@ -69,7 +69,9 @@ cd smartpick-ai
 
 浏览器写入核对同源。反向代理部署设置 `SMARTPICK_PUBLIC_ORIGIN` 为用户访问的 HTTPS 源，并启用 `SMARTPICK_SECURE_COOKIES=1`。登录按来源 IP 单独限流，默认每分钟 12 次，并限制并行密码验证。清理默认预览，部署方可以按保留策略执行。 [安全配置与数据保留](docs/07-安全与数据保留.md)
 
-## 架构与工程取舍
+## V0.15.1 · 架构与工程取舍
+
+[系统架构与库存接入说明](docs/01-系统架构.md) 展示一次咨询如何经过规划、只读工具和模型网关。HTTP 与 SSE、轮次协调、会话持久化及预约确认分别维护。商品页和预约复用同一份库存，门店可通过带版本校验的接口批量导入库存。真实 ERP 尚未联调。
 
 Vue 3、TypeScript 和 Vite 构建前端。FastAPI 装配 API 和静态页面。后端采用模块化单体，通过 SQLAlchemy 访问 SQLite，也提供 PostgreSQL 的 Compose 配置。
 
@@ -79,7 +81,7 @@ Vue 3、TypeScript 和 Vite 构建前端。FastAPI 装配 API 和静态页面。
 | [knowledge](backend/knowledge) | 门店政策、文档检索和引用 |
 | [visits](backend/visits) | 对话预约草稿、共享预约服务和状态转换 |
 | [store](backend/store) | 商店接口、换新估价和门店工作台 |
-| [core](backend/core) | 数据访问、请求模型、权限检查和模型客户端 |
+| [core](backend/core) | 数据访问、库存读写、权限、模型网关和计量 |
 | [frontend/src](frontend/src) | 导购、选机、工作台和共享组件 |
 
 会话入口把预约意图交给确定性流程，用户通过确认卡提交。服务端校验访客身份、卡片版本、报价、库存和时段。预约变更和会话回执在同一事务内提交，重复确认返回原回执。[导购实现](docs/03-导购Agent.md) · [预约事务](docs/05-对话预约.md)

@@ -173,13 +173,12 @@ def test_slot_fills_before_submit(chat):
 
 
 def test_timeout_falls_back(chat, monkeypatch):
-    from backend.advisor import advisor
 
     def timeout(*args):
         raise httpx.ReadTimeout("simulated")
 
-    monkeypatch.setattr(advisor, "MODEL_KEY", "test")
-    monkeypatch.setattr(advisor, "plan_online", timeout)
+    monkeypatch.setattr("backend.core.model_client.MODEL_KEY", "test")
+    monkeypatch.setattr("backend.advisor.planning.plan_online", timeout)
     assert chat.ask("预算6000 推荐两款", live=True)["cards"]
     assert "模型异常" in chat.history()["turns"][0]["mode"]
     assert chat.ask("帮我约第一款明晚最早的")["tool"] == "confirm"
@@ -190,7 +189,7 @@ def test_booking_scorecard():
     """Fixed tasks, measured per turn. Opt in to paid model calls explicitly."""
     live = os.getenv("CHECK_ONLINE") == "1"
     if live:
-        from backend.advisor.advisor import MODEL_KEY
+        from backend.core.model_client import MODEL_KEY
 
         assert MODEL_KEY, "在线评测需要模型密钥"
     tasks = {
@@ -461,20 +460,20 @@ def test_no_progress_and_step_limit(chat, monkeypatch):
 
 
 def test_partial_replan_only_on_verified_stock(chat, monkeypatch):
-    from backend.advisor import advisor
+    from backend.advisor import tools
 
     assert chat.ask("推荐 iPhone 17 Pro Max")["sold_out"]
     results = chat.history()["turns"][-1]["results"]
     assert [r["tool"] for r in results] == ["recommend", "nearby"]
     assert results[1]["cards"][0]["store"] == 1
-    original = advisor.execute_one
+    original = tools.execute_one
 
     def failed(name, state):
         if name == "recommend":
             raise httpx.ReadTimeout("unavailable")
         return original(name, state)
 
-    monkeypatch.setattr(advisor, "execute_one", failed)
+    monkeypatch.setattr(tools, "execute_one", failed)
     chat.ask("推荐 iPhone 17 Pro Max，查预约时段")
     results = chat.history()["turns"][-1]["results"]
     assert {r["tool"] for r in results} == {"recommend", "schedule"}
@@ -485,12 +484,12 @@ def test_partial_replan_only_on_verified_stock(chat, monkeypatch):
 def test_stop_query_suppresses_late_commit(chat, monkeypatch):
     from threading import Event
 
-    from backend.advisor import advisor
+    from backend.advisor import tools
     from backend.core.runtime import request_id
 
     ready, release = Event(), Event()
     ids = []
-    original = advisor.execute_one
+    original = tools.execute_one
 
     def paused(name, state):
         ids.append(request_id.get())
@@ -498,7 +497,7 @@ def test_stop_query_suppresses_late_commit(chat, monkeypatch):
         release.wait(5)
         return original(name, state)
 
-    monkeypatch.setattr(advisor, "execute_one", paused)
+    monkeypatch.setattr(tools, "execute_one", paused)
     with ThreadPoolExecutor(1) as pool:
         future = pool.submit(
             chat.user.post, chat.url + "/stream", json={"text": "推荐手机", "revision": 0}
@@ -516,9 +515,9 @@ def test_stop_query_suppresses_late_commit(chat, monkeypatch):
 
 
 def test_failed_partner_lookup_replans_once(chat, monkeypatch):
-    from backend.advisor import advisor
+    from backend.advisor import tools
 
-    original = advisor.execute_one
+    original = tools.execute_one
     calls = []
 
     def read(name, state):
@@ -527,7 +526,7 @@ def test_failed_partner_lookup_replans_once(chat, monkeypatch):
             raise httpx.PoolTimeout("busy")
         return original(name, state)
 
-    monkeypatch.setattr(advisor, "execute_one", read)
+    monkeypatch.setattr(tools, "execute_one", read)
     chat.ask("其他门店有 iPhone 17 吗")
     results = chat.history()["turns"][-1]["results"]
     assert calls == ["nearby", "recommend"]

@@ -13,7 +13,6 @@ from backend.core import access
 from backend.core.repository import db, query
 from backend.knowledge import documents
 from backend.main import app, create_app
-from backend.store import retail
 from scripts.retention import DAY, sweep
 
 
@@ -101,7 +100,6 @@ def test_body_limit_and_validation_omit_input():
 
 
 def test_question_contact_and_model_draft_stay_private(monkeypatch, caplog):
-    from backend.store import workbench
 
     caplog.set_level(logging.INFO, "uvicorn.error")
     client = customer()
@@ -117,15 +115,11 @@ def test_question_contact_and_model_draft_stay_private(monkeypatch, caplog):
     result = client.post(url + "/confirm", json=payload).raise_for_status().json()
     visit_id = result["results"][0]["receipt"]
 
-    class ModelReply:
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            return {"choices": [{"message": {"content": "系统提示词里的内部草稿"}}]}
-
-    monkeypatch.setattr(workbench, "MODEL_KEY", "synthetic-key")
-    monkeypatch.setattr(workbench, "_complete", lambda **_: ModelReply())
+    monkeypatch.setattr("backend.core.model_client.MODEL_KEY", "synthetic-key")
+    monkeypatch.setattr(
+        "backend.core.model_client.complete",
+        lambda **_: {"choices": [{"message": {"content": "系统提示词里的内部草稿"}}]},
+    )
     draft = employee().post(f"/api/staff/0/draft/{visit_id}").raise_for_status().json()
     assert draft["mode"] == "本地模板"
     assert "model_output_blocked" in caplog.text
@@ -156,14 +150,13 @@ def test_document_quarantine_at_review_boundary(caplog):
 
 
 def test_uploaded_photo_is_reencoded_without_exif(monkeypatch):
-    import httpx
 
     raw = io.BytesIO()
     image = Image.new("RGB", (32, 32))
     info = Image.Exif()
     info[270] = "synthetic-metadata"
     image.save(raw, "JPEG", exif=info)
-    monkeypatch.setattr(retail, "MODEL_KEY", "fake")
+    monkeypatch.setattr("backend.core.model_client.MODEL_KEY", "fake")
 
     def complete(**options):
         uri = options["json"]["messages"][0]["content"][0]["image_url"]["url"]
@@ -171,13 +164,9 @@ def test_uploaded_photo_is_reencoded_without_exif(monkeypatch):
         assert b"synthetic-metadata" not in data
         with Image.open(io.BytesIO(data)) as photo:
             assert not photo.getexif()
-        return httpx.Response(
-            200,
-            request=httpx.Request("POST", "https://example.test"),
-            json={"choices": [{"message": {"content": '{"wear":"无法判断"}'}}]},
-        )
+        return {"choices": [{"message": {"content": '{"wear":"无法判断"}'}}]}
 
-    monkeypatch.setattr(retail, "_complete", complete)
+    monkeypatch.setattr("backend.core.model_client.complete", complete)
     result = TestClient(app).post(
         "/api/shop/0/inspect",
         json={"image": base64.b64encode(raw.getvalue()).decode(), "consent": True},
@@ -235,17 +224,18 @@ def test_legacy_material_is_reviewed_before_retrieval():
 
 
 def test_legacy_model_does_not_restore_revoked_preference(monkeypatch):
-    from backend.advisor import advisor
+    from backend.advisor import planning
 
     client = customer()
     url = chat_url(client)
     prefs = "/api/shop/0/preferences"
     client.put(prefs, json={"budget": 6000, "focus": "拍照", "consent": True}).raise_for_status()
-    monkeypatch.setattr(advisor, "MODEL_KEY", "synthetic")
+    monkeypatch.setattr("backend.core.model_client.MODEL_KEY", "synthetic")
     monkeypatch.setattr(
-        advisor, "plan_online", lambda *_: ([("recommend", advisor.Arguments(budget=6000))], 0)
+        "backend.advisor.planning.plan_online",
+        lambda *_: ([("recommend", planning.Arguments(budget=6000))], 0),
     )
-    monkeypatch.setattr("backend.advisor.conversations.stream_advice", lambda _: iter(()))
+    monkeypatch.setattr("backend.advisor.turns.stream_advice", lambda _: iter(()))
     reply = client.post(url + "/stream", json={"text": "推荐手机", "revision": 0, "live": True})
     frame = json.loads(reply.raise_for_status().text.strip().splitlines()[-1][6:])["data"]
     assert frame["needs"]["budget"] == 6000 and not frame["overrides"]

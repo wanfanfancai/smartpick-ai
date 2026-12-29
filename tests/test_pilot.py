@@ -129,3 +129,38 @@ def test_lost_response_find_same_receipt_and_pilot_metrics():
     with db.connect() as conn:
         events = rows(conn, "select action from staff_audit where target=:id", id=visit["id"])
     assert events == [{"action": "visit.已确认"}]
+
+
+def test_inventory_snapshot_permissions_conflicts_and_audit():
+    encoded = password_hash(PASSWORD)
+    manager, clerk = TestClient(app), TestClient(app)
+    for client, role in ((manager, "manager"), (clerk, "clerk")):
+        login(client, employee(role, 3, encoded), 3).raise_for_status()
+    endpoint = "/api/staff/3/inventory/snapshot"
+
+    def items():
+        return manager.get("/api/shop/3").raise_for_status().json()["items"][:2]
+
+    before = items()
+    batch = [dict(i=row["id"], v=row["v"], stock=row["stock"] + 1) for row in before]
+    data = dict(store_id=3, items=batch)
+    assert clerk.post(endpoint, json=data).status_code == 403
+    assert manager.post(endpoint.replace("/3/", "/2/"), json=data).status_code == 403
+    assert manager.post(endpoint, json={**data, "store_id": 2}).status_code == 409
+    assert manager.post(endpoint, json={**data, "items": [batch[0], batch[0]]}).status_code == 422
+    invalid = [batch[0], {**batch[1], "v": batch[1]["v"] + 1}]
+    conflict = manager.post(endpoint, json={**data, "items": invalid})
+    assert conflict.status_code == 409 and items() == before
+    ok = manager.post(endpoint, json=data).raise_for_status()
+    assert ok.json() == {"updated": 2}
+    assert manager.post(endpoint, json=data).status_code == 409
+    after = items()
+    for old, new in zip(before, after, strict=True):
+        assert new == {**old, "v": old["v"] + 1, "stock": old["stock"] + 1}
+    audit = manager.get("/api/staff/3/audit").raise_for_status().json()
+    assert [r["action"] for r in audit if r["request_id"] == ok.headers["X-Request-ID"]] == [
+        "stock.import"
+    ] * 2
+    assert not any(r["request_id"] == conflict.headers["X-Request-ID"] for r in audit)
+    restore = [dict(i=row["id"], v=row["v"] + 1, stock=row["stock"]) for row in before]
+    manager.post(endpoint, json={**data, "items": restore}).raise_for_status()

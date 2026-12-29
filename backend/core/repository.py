@@ -86,32 +86,6 @@ def initialize():
                 )
 
 
-def products(connection, store_id):
-    out = []
-    for record in rows(connection, "select * from offers where s=:s order by i", s=store_id):
-        i = record["i"]
-        m, col, tone, gb, _, __, chip, screen, w, h, lens, cam, power = catalog[i]
-        out.append(
-            dict(
-                **record,
-                id=i,
-                name="iPhone " + m,
-                color=col,
-                tone=tone,
-                gb=gb,
-                chip=chip,
-                screen=screen,
-                weight=w,
-                hours=h,
-                lens=lens,
-                cam=cam,
-                power=power,
-                price=record["base"] - record["discount"],
-            )
-        )
-    return out
-
-
 def store(store_id):
     if store_id not in range(4):
         raise HTTPException(404, "未知门店")

@@ -9,7 +9,7 @@ from typing import Literal
 
 import httpx
 
-from backend.core.model_client import MODEL_KEY, provider_post
+from backend.core import model_client
 from backend.core.runtime import operation
 from backend.knowledge.documents import (
     DIMENSIONS,
@@ -58,18 +58,14 @@ def knowledge_intent(text: str) -> bool:
 
 
 def embed(texts: list[str], *, usage: list[int | None] | None = None) -> list[list[float]]:
-    if not MODEL_KEY:
+    if not model_client.enabled():
         raise ValueError("no provider")
     vectors = []
     for start in range(0, len(texts), 8):
         batch = texts[start : start + 8]
-        response = provider_post(
-            "/embeddings",
-            headers={"Authorization": "Bearer " + MODEL_KEY},
+        payload = model_client.embeddings(
             json={"model": EMBED_MODEL, "input": batch, "dimensions": DIMENSIONS},
         )
-        response.raise_for_status()
-        payload = response.json()
         if usage is not None:
             tokens_used = payload.get("usage", {}).get("total_tokens")
             usage.append(tokens_used if isinstance(tokens_used, int) else None)

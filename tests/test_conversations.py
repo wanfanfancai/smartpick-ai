@@ -4,8 +4,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.advisor import advisor
-from backend.advisor.conversations import commit, visitor
+from backend.advisor import planning, tools
+from backend.advisor.chat_repository import commit
+from backend.advisor.conversations import visitor
 from backend.main import app
 
 BASE = "/api/shop/0/chats"
@@ -75,24 +76,18 @@ def test_untrusted_calls_fall_back(monkeypatch, chat, name, args):
     user, url = chat
 
     def fake(**options):
-        return httpx.Response(
-            200,
-            request=httpx.Request("POST", "https://example.test"),
-            json={
-                "choices": [
-                    {
-                        "message": {
-                            "tool_calls": [
-                                {"function": {"name": name, "arguments": json.dumps(args)}}
-                            ]
-                        }
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "tool_calls": [{"function": {"name": name, "arguments": json.dumps(args)}}]
                     }
-                ]
-            },
-        )
+                }
+            ]
+        }
 
-    monkeypatch.setattr(advisor, "MODEL_KEY", "test")
-    monkeypatch.setattr(advisor, "_complete", fake)
+    monkeypatch.setattr("backend.core.model_client.MODEL_KEY", "test")
+    monkeypatch.setattr("backend.core.model_client.complete", fake)
     result = ask(user, url, "预算6000，拍照", live=True)
     assert "本地规则" in result["mode"]
     assert [r["tool"] for r in result["results"]] == ["recommend"]
@@ -101,16 +96,17 @@ def test_untrusted_calls_fall_back(monkeypatch, chat, name, args):
 
 def test_stream_failure_keeps_cards(monkeypatch, chat):
     user, url = chat
-    monkeypatch.setattr(advisor, "MODEL_KEY", "test")
+    monkeypatch.setattr("backend.core.model_client.MODEL_KEY", "test")
     monkeypatch.setattr(
-        advisor, "plan_online", lambda *_: ([("recommend", advisor.Arguments(budget=6000))], 33)
+        "backend.advisor.planning.plan_online",
+        lambda *_: ([("recommend", planning.Arguments(budget=6000))], 33),
     )
 
     def interrupted(_):
         yield "带上常用的耳机试试。"
         raise httpx.ReadTimeout("test")
 
-    monkeypatch.setattr("backend.advisor.conversations.stream_advice", interrupted)
+    monkeypatch.setattr("backend.advisor.turns.stream_advice", interrupted)
     result = ask(user, url, "适合拍照", live=True)
     assert result["advice"] and result["results"][0]["cards"]
     assert "中断" in result["trace"][-1]["mode"]
@@ -119,14 +115,14 @@ def test_stream_failure_keeps_cards(monkeypatch, chat):
 
 def test_parallel_read_keeps_other_results(chat, monkeypatch):
     user, url = chat
-    original = advisor.execute_one
+    original = tools.execute_one
 
     def read(name, state):
         if name == "nearby":
             raise httpx.ReadTimeout("simulated")
         return original(name, state)
 
-    monkeypatch.setattr(advisor, "execute_one", read)
+    monkeypatch.setattr(tools, "execute_one", read)
     turn = ask(user, url, "预算6000，查附近门店和预约时段")
     results = {r["tool"]: r for r in turn["results"]}
     assert results["recommend"]["cards"]
@@ -142,9 +138,10 @@ def test_model_stream_telemetry(monkeypatch, chat, caplog, complete):
     import logging
 
     caplog.set_level(logging.INFO, "uvicorn.error")
-    monkeypatch.setattr(advisor, "MODEL_KEY", "test")
+    monkeypatch.setattr("backend.core.model_client.MODEL_KEY", "test")
     monkeypatch.setattr(
-        advisor, "plan_online", lambda *_: ([("recommend", advisor.Arguments(budget=6000))], 33)
+        "backend.advisor.planning.plan_online",
+        lambda *_: ([("recommend", planning.Arguments(budget=6000))], 33),
     )
 
     def reply(request):
@@ -156,7 +153,7 @@ def test_model_stream_telemetry(monkeypatch, chat, caplog, complete):
         return httpx.Response(200, text=data)
 
     with httpx.Client(transport=httpx.MockTransport(reply)) as client:
-        monkeypatch.setattr(advisor, "_client", client)
+        monkeypatch.setattr("backend.core.model_client._client", client)
         result = ask(*chat, "适合拍照", live=True)
     assert result["tokens"] == (39 if complete else 33)
     spans = [json.loads(r.message) for r in caplog.records if r.message.startswith("{")]

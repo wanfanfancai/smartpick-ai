@@ -5,7 +5,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from backend.advisor import advisor
+from backend.advisor import advisor, tools
 from backend.core import model_client, runtime
 from backend.core.repository import db, query
 from backend.knowledge import documents
@@ -88,8 +88,7 @@ def test_429_trace_then_receipt(monkeypatch, caplog):
             429, headers={"Retry-After": "0"}, request=httpx.Request("POST", endpoint)
         )
 
-    monkeypatch.setattr(advisor, "MODEL_KEY", "secret-test")
-    monkeypatch.setattr("backend.knowledge.knowledge_search.MODEL_KEY", "secret-test")
+    monkeypatch.setattr("backend.core.model_client.MODEL_KEY", "secret-test")
     monkeypatch.setattr(model_client._client, "post", limited)
     caplog.set_level(logging.INFO, "uvicorn.error")
     turn, headers = ask(user, url, "隐私用例预算6000，退货政策", live=True)
@@ -139,8 +138,8 @@ def test_context_preserves_current(monkeypatch):
         assert 0 < len(payload["recent_questions"]) < 30
         raise httpx.ReadTimeout("offline")
 
-    monkeypatch.setattr(advisor, "_complete", complete)
-    monkeypatch.setattr(advisor, "MODEL_KEY", "test")
+    monkeypatch.setattr("backend.core.model_client.complete", complete)
+    monkeypatch.setattr("backend.core.model_client.MODEL_KEY", "test")
     state = dict(
         store_id=0,
         message="预算5000",
@@ -181,7 +180,7 @@ def test_expired_turn_has_no_reads(monkeypatch):
     def unexpected(*args):
         pytest.fail("expired read started")
 
-    monkeypatch.setattr(advisor, "execute_one", unexpected)
+    monkeypatch.setattr(tools, "execute_one", unexpected)
     token = runtime.current.set(runtime.Budget(0))
     try:
         result = advisor.execute(dict(tools=["recommend", "nearby"], tokens=0, trace=[]))

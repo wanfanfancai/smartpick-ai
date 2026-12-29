@@ -1,4 +1,4 @@
-"""Run against a disposable V0.12 server. Never target the working database."""
+"""Run against a disposable test server. Never target the working database."""
 
 import os
 
@@ -41,6 +41,7 @@ def check(browser, width):
     page.locator(".booking input[type=checkbox]").check()
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     button("确认提交").click()
+    expect(page.locator(".bubble").last).to_have_text("确认提交")
     expect(page.locator(".chat-turn").last).to_contain_text("待确认")
     send("取消刚才的预约")
     button("确认取消").click()

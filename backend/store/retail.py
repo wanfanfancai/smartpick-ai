@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from backend.core.model_client import MODEL_KEY, _complete
+from backend.core import model_client
 from backend.core.repository import store
 from backend.core.security import security_event
 
@@ -50,7 +50,7 @@ def estimate(store_id: int, condition: Condition):
 @router.post("/api/shop/{store_id}/inspect")
 def inspect(store_id: int, photo: Photo):
     store(store_id)
-    if not photo.consent or not MODEL_KEY:
+    if not photo.consent or not model_client.enabled():
         raise HTTPException(400, "请授权图片分析并确认已配置模型")
     try:
         raw = base64.b64decode(photo.image, validate=True)
@@ -66,8 +66,7 @@ def inspect(store_id: int, photo: Photo):
         security_event("photo_rejected")
         raise HTTPException(400, "请使用有效的手机照片") from exc
     try:
-        response = _complete(
-            headers={"Authorization": "Bearer " + MODEL_KEY},
+        response = model_client.complete(
             json={
                 "model": os.getenv("SMARTPICK_VISION_MODEL", "qwen3.5-flash"),
                 "enable_thinking": False,
@@ -90,8 +89,7 @@ def inspect(store_id: int, photo: Photo):
                 ],
             },
         )
-        response.raise_for_status()
-        content = response.json()["choices"][0]["message"]["content"]
+        content = response["choices"][0]["message"]["content"]
         return Inspection.model_validate_json(content.strip().removeprefix("```json").strip("`"))
     except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError, AttributeError) as exc:
         raise HTTPException(503, "图片分析暂不可用，请手动选择机况") from exc

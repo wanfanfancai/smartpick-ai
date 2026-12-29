@@ -7,7 +7,8 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from backend.core.repository import PARTNER_STORE, catalog, products, rows, slots, stores
+from backend.core.inventory import products
+from backend.core.repository import PARTNER_STORE, catalog, rows, slots, stores
 from backend.core.schemas import Booking
 from backend.visits.visit_service import create_visit, transition
 
@@ -171,7 +172,9 @@ def plan(conn, sid: int, who: str, turns: list, text: str) -> dict | None:
     old = last.get("draft", {})
     if re.search("怎么取消|如何取消|取消规则|取消政策|取消费用|预约政策|能否取消", text):
         return None
-    if re.search("停止任务|结束任务|放弃预约|放弃草稿|放弃取消|不约了|先不约|不要预约|不取消了", text):
+    if re.search(
+        "停止任务|结束任务|放弃预约|放弃草稿|放弃取消|不约了|先不约|不要预约|不取消了", text
+    ):
         return result("discard", "已结束本次操作，已有预约保持不变。")
     index = ordinal(text)
     if re.search(

@@ -1,5 +1,4 @@
 import json
-from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
 
@@ -65,14 +64,13 @@ def test_reference():
 
 
 def test_fabricated_quote(monkeypatch):
-    monkeypatch.setattr(kb, "MODEL_KEY", "fake")
+    monkeypatch.setattr("backend.core.model_client.MODEL_KEY", "fake")
     original = kb.search
     monkeypatch.setattr(kb, "search", lambda store, q, live: original(store, q, False))
-    response = Mock()
-    response.json.return_value = {
+    response = {
         "choices": [{"message": {"content": json.dumps({"quote": "支持无限期无理由退款。"})}}]
     }
-    monkeypatch.setattr(kb, "_complete", lambda **kw: response)
+    monkeypatch.setattr("backend.core.model_client.complete", lambda **kw: response)
     result = kb.answer(0, "iPhone 17 刷新率", True)
     assert "引用不符" in result["mode"]
     assert result["answer"] in result["citation"]["body"] and "无限期" not in result["answer"]
