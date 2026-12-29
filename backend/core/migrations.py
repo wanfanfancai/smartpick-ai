@@ -52,6 +52,15 @@ MIGRATIONS = {
         "update kb_docs set remote=0",
     ),
     5: ("alter table kb_docs add column reviewed int not null default 0",),
+    6: (
+        '''create table ai_days(day text, merchant int, held bigint not null,
+        primary key(day,merchant))''',
+        '''create table ai_calls(id text primary key, day text not null, merchant int not null,
+        request_id text not null, tool text not null, model text not null, kind text not null, attempt int not null,
+        tariff text not null, reserved bigint not null, status text not null,
+        input_tokens bigint, cached_tokens bigint, output_tokens bigint, cost bigint)''',
+        "create index ai_calls_day on ai_calls(day, merchant)",
+    ),
 }
 
 

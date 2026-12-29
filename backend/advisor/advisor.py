@@ -17,6 +17,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 
 from backend.advisor.guide import explicit_changes, rank
+from backend.core.metering import metered
 from backend.core.model_client import MODEL_KEY, MODEL_URL, _client, _complete
 from backend.core.repository import PARTNER_STORE, db, products, slots, stores
 from backend.core.runtime import budget, capacity, operation, retry_read
@@ -180,6 +181,7 @@ def decide(state: AgentState) -> AgentState:
                     raise httpx.ReadTimeout("planner expired") from exc
             mode = "Qwen 工具调用"
         except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+            budget().degraded = True
             mode = "模型异常 · 本地规则"
     names = []
     change = {}
@@ -340,6 +342,9 @@ def execute_read(name: str, state: AgentState) -> dict:
         try:
             result = retry_read(lambda: execute_one(name, state))
             span.set_attribute("mode", result["retrieval"])
+            if "降级" in result["retrieval"]:
+                span.set_attribute("degraded", True)
+                budget().degraded = True
             return result
         except (OperationalError, DatabaseTimeout, httpx.HTTPError):
             span.set_attribute("failed", True)
@@ -347,6 +352,7 @@ def execute_read(name: str, state: AgentState) -> dict:
 
 
 def unavailable(name: str, start: float) -> dict:
+    budget().degraded = True
     return dict(
         tool=name,
         failed=True,
@@ -492,6 +498,7 @@ def stream_advice(state: AgentState):
     with (
         operation("model.stream"),
         capacity(),
+        metered(MODEL, "generation") as call,
         _client.stream(
             "POST",
             MODEL_URL.rstrip("/") + "/chat/completions",
@@ -509,11 +516,14 @@ def stream_advice(state: AgentState):
                 continue
             value = line[5:].strip()
             if value == "[DONE]":
-                break
+                return
             data = json.loads(value)
             if data.get("usage"):
+                call.usage = data["usage"]
                 yield int(data["usage"]["total_tokens"])
             for choice in data.get("choices", []):
+                if choice["delta"].get("content"):
+                    call.token()
                 sentence += choice["delta"].get("content") or ""
                 while match := re.search("[。！？\n]", sentence):
                     part, sentence = sentence[: match.end()], sentence[match.end() :]
@@ -522,3 +532,4 @@ def stream_advice(state: AgentState):
                             r"[\d¥元]|库存|价格|承诺|赠送|免费|已预约|折扣|优惠", clean
                         ):
                             yield clean
+        raise httpx.RemoteProtocolError("incomplete model stream")

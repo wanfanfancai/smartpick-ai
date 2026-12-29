@@ -135,3 +135,34 @@ def test_parallel_read_keeps_other_results(chat, monkeypatch):
     assert any(s["tool"] == "nearby" and s["mode"] == "查询失败" for s in turn["trace"][1:])
     assert user.get(url).json()["turns"][0]["results"] == turn["results"]
     assert user.get("/api/mine").json() == []
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_model_stream_telemetry(monkeypatch, chat, caplog, complete):
+    import logging
+
+    caplog.set_level(logging.INFO, "uvicorn.error")
+    monkeypatch.setattr(advisor, "MODEL_KEY", "test")
+    monkeypatch.setattr(
+        advisor, "plan_online", lambda *_: ([("recommend", advisor.Arguments(budget=6000))], 33)
+    )
+
+    def reply(request):
+        frame = dict(choices=[dict(delta=dict(content="试试握持手感。"))])
+        usage = dict(usage=dict(prompt_tokens=4, completion_tokens=2, total_tokens=6))
+        data = "data: " + json.dumps(frame) + "\n"
+        if complete:
+            data += "data: " + json.dumps(usage) + "\ndata: [DONE]\n"
+        return httpx.Response(200, text=data)
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        monkeypatch.setattr(advisor, "_client", client)
+        result = ask(*chat, "适合拍照", live=True)
+    assert result["tokens"] == (39 if complete else 33)
+    spans = [json.loads(r.message) for r in caplog.records if r.message.startswith("{")]
+    attempt = next(s for s in spans if s["operation"] == "ai.attempt")
+    root = next(s for s in spans if s["operation"] == "http.request")
+    assert attempt["first_token_ms"] >= 0 and attempt["unknown_usage"] != complete
+    assert root["model_interrupted"] != complete and not root["interrupted"]
+    assert root["first_sse_ms"] <= root["ms"]
+    assert root["trace_id"] == attempt["trace_id"]

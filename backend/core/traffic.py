@@ -75,13 +75,22 @@ class Traffic:
         req = Request(scope)
         req.state.request_id = uuid.uuid4().hex
         rid = request_id.set(req.state.request_id)
-        timer = current.set(Budget(self.seconds))
+        turn = Budget(self.seconds)
+        match = re.match(r"/api/(shop|staff)/0*([0-3])(?:/|$)", req.url.path)
+        if match:
+            turn.merchant = int(match[2]) // 2
+        timer = current.set(turn)
         try:
             with tracing_context(enabled=False), operation("http.request") as span:
+                streaming = False
+                first = True
+                completed = False
 
                 async def respond(message):
+                    nonlocal streaming, first, completed
                     if message["type"] == "http.response.start":
                         headers = MutableHeaders(scope=message)
+                        streaming = headers.get("content-type", "").startswith("text/event-stream")
                         headers["X-Request-ID"] = req.state.request_id
                         headers["X-Trace-ID"] = f"{span.get_span_context().trace_id:032x}"
                         headers.setdefault("Cache-Control", "no-store")
@@ -96,6 +105,14 @@ class Traffic:
                         )
                         span.set_attribute("method", req.method)
                     await send(message)
+                    if streaming and message.get("body"):
+                        if first:
+                            span.set_attribute(
+                                "first_sse_ms", round((time.monotonic() - turn.started) * 1000)
+                            )
+                            first = False
+                        if message["body"].startswith(b'data: {"kind": "done"'):
+                            completed = True
 
                 if not same_origin_write(req):
                     security_event("cross_origin_write_blocked")
@@ -140,7 +157,14 @@ class Traffic:
                         raise HTTPException(413, "请求体超过限制")
                     return message
 
-                await self.app(scope, bounded_receive, respond)
+                try:
+                    await self.app(scope, bounded_receive, respond)
+                finally:
+                    span.set_attribute("degraded", turn.degraded)
+                    if streaming:
+                        span.set_attribute("interrupted", not completed)
+                        span.set_attribute("model_interrupted", turn.model_interrupted)
+                        turn.cancelled.set()
         finally:
             current.reset(timer)
             request_id.reset(rid)

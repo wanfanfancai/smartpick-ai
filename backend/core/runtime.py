@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import UTC
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from threading import BoundedSemaphore, Event, Lock
 
@@ -36,9 +36,25 @@ class SafeLogs(SpanProcessor):
         )
 
 
+def enable_export(target: TracerProvider):
+    endpoint = os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+    if not endpoint:
+        return
+    try:
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+        exporter = OTLPSpanExporter(endpoint=endpoint, timeout=2)
+        target.add_span_processor(BatchSpanProcessor(exporter, max_queue_size=1024))
+    except Exception:
+        logging.getLogger("uvicorn.error").warning("otlp_disabled")
+
+
 provider = TracerProvider()
+enable_export(provider)
 provider.add_span_processor(SafeLogs())
 tracer = provider.get_tracer("smartpick")
+tool = ContextVar("tool", default="direct")
 request_id = ContextVar("request_id", default="")
 
 
@@ -48,16 +64,26 @@ def operation(name: str):
         name, record_exception=False, set_status_on_exception=False
     ) as span:
         span.set_attribute("request_id", request_id.get())
+        span.set_attribute("day", datetime.now(UTC).date().isoformat())
+        if current.get():
+            span.set_attribute("merchant", budget().merchant)
+        token = tool.set(name if name.startswith("tool.") else tool.get())
         try:
             yield span
             span.set_status(StatusCode.OK)
-        except Exception:
+        except BaseException:
             span.set_status(StatusCode.ERROR)
             raise
+        finally:
+            tool.reset(token)
 
 
 class Budget:
     def __init__(self, seconds: float, retries: int = 2):
+        self.started = time.monotonic()
+        self.merchant = -1
+        self.degraded = False
+        self.model_interrupted = False
         self.cancelled = Event()
         self.deadline = time.monotonic() + seconds
         self.retries = retries
@@ -142,5 +168,7 @@ def retry_read[T](call: Callable[[], T]) -> T:
                 span.set_attribute("exhausted", True)
                 raise
             span.set_attribute("retries", attempt + 1)
+            span.add_event("retry", {"delay_ms": round(delay * 1000), "attempt": attempt + 1})
+            span.set_attribute("backoff_ms", round(delay * 1000))
             limit.cancelled.wait(delay)
     raise AssertionError("unreachable")

@@ -99,6 +99,10 @@ def test_429_trace_then_receipt(monkeypatch, caplog):
     assert all(s["trace_id"] == headers["x-trace-id"] for s in spans)
     assert {"tool.policy", "rag.search", "tool.recommend"} <= {s["operation"] for s in spans}
     assert any(s.get("failure") == "429" and s["retries"] == 2 for s in spans)
+    root = next(s for s in spans if s["operation"] == "http.request")
+    assert root["degraded"] and not root["interrupted"] and root["first_sse_ms"] >= 0
+    assert [s["attempt"] for s in spans if s["operation"] == "ai.attempt"] == [1, 2, 3]
+    assert any("backoff_ms" in s for s in spans)
     assert "隐私用例" not in caplog.text and "secret-test" not in caplog.text
     draft, _ = ask(user, url, "帮我约17明天最早的", 1)
     body = dict(revision=2, card=draft["id"], action="create", nick="测试", consent=True)

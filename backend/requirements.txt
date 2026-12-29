@@ -58,3 +58,10 @@ zstandard==0.26.0
 opentelemetry-sdk==1.46.2
 opentelemetry-semantic-conventions==0.67b2
 Pillow==13.0.0
+opentelemetry-exporter-otlp-proto-http==1.46.2
+opentelemetry-exporter-http-transport==0.67b2
+opentelemetry-exporter-otlp-common==0.67b2
+opentelemetry-exporter-otlp-proto-common==1.46.2
+opentelemetry-proto==1.46.2
+googleapis-common-protos==1.76.0
+protobuf==7.37.1

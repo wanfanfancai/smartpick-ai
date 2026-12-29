@@ -2,6 +2,8 @@ import os
 import tempfile
 from pathlib import Path
 
+os.environ.pop("SMARTPICK_AI_POLICY", None)
+os.environ.pop("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", None)
 os.environ.pop("SMARTPICK_KEY", None)
 os.environ.pop("DASHSCOPE_API_KEY", None)
 tmp = tempfile.TemporaryDirectory()

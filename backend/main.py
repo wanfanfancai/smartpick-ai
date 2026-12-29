@@ -20,7 +20,7 @@ def create_app() -> FastAPI:
     workflow.cleanup()
     documents.initialize()
     handoffs.initialize()
-    application = FastAPI(title="SmartPick", version="0.14.0")
+    application = FastAPI(title="SmartPick", version="0.15.0")
 
     application.add_exception_handler(RequestValidationError, invalid_request)
     application.add_middleware(Traffic)

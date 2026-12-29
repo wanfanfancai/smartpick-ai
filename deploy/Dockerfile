@@ -11,7 +11,7 @@ WORKDIR /app
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend backend
-COPY scripts/manage_staff.py scripts/retention.py scripts/
+COPY scripts/manage_staff.py scripts/retention.py scripts/ai_report.py scripts/
 COPY reference reference
 COPY --from=web /build/dist frontend/dist
 CMD ["python","-m","uvicorn","backend.main:app","--host","0.0.0.0","--port","8765","--no-access-log"]

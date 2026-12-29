@@ -1,6 +1,6 @@
 # SmartPick AI · 消费电子零售助手
 
-SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.14 使用模拟门店、商品和库存，可在本地完整演示。
+SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.15 使用模拟门店、商品和库存，可在本地完整演示。
 
 ![SmartPick AI 导购界面](docs/agent-result-1400.png)
 
@@ -104,6 +104,10 @@ $bookingTestDb = Join-Path ([IO.Path]::GetTempPath()) ("smartpick-" + [guid]::Ne
 $env:DATABASE_URL = "sqlite:///" + ($bookingTestDb -replace '\\', '/')
 .venv/Scripts/python.exe -m uvicorn backend.main:app --port 8766
 ```
+
+## V0.15 · AI 可观测性与成本治理
+
+支持可选 OTLP 导出、流式首事件与首 Token 分析、按商户统计调用费用与每日预算控制。默认不启用外部采集，未配置单价时费用标为未知。参见[配置、报表与回退说明](docs/08-AI可观测性与成本治理.md)。
 
 ## 在线模型与部署
 

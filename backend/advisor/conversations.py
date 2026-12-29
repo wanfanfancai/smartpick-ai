@@ -6,6 +6,7 @@ import logging
 import time
 import uuid
 from collections.abc import Iterator
+from contextvars import copy_context
 from typing import Literal
 
 import httpx
@@ -420,6 +421,8 @@ def process(store_id: int, who: str, chat: dict, payload: Turn, visitor_id: str)
                 advice += chunk
                 yield event("delta", chunk)
     except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        budget().degraded = True
+        budget().model_interrupted = True
         failed = True
     if generated or failed or advice:
         state["trace"].append(
@@ -491,8 +494,18 @@ def stream(store_id: int, chat_id: str, request: Request, payload: Turn):
         finally:
             active_turns.finish(key)
 
+    def contextual_events():
+        # Starlette may resume the sync iterator in a fresh worker context per frame.
+        ctx = copy_context()
+        source = events()
+        try:
+            while (frame := ctx.run(next, source, None)) is not None:
+                yield frame
+        finally:
+            ctx.run(source.close)
+
     return StreamingResponse(
-        events(),
+        contextual_events(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
