@@ -7,10 +7,11 @@ import uuid
 from fastapi import APIRouter, Request, Response
 
 from backend.advisor.guide import guide
-from backend.core.access import demo_enabled
+from backend.core.access import demo_enabled, visitor_token
 from backend.core.model_client import MODEL_KEY
 from backend.core.repository import db, products, query, slots, store, stores
 from backend.core.schemas import Ask
+from backend.core.security import redact, require_safe_question
 from backend.knowledge.knowledge import answer
 from backend.knowledge.knowledge_search import knowledge_intent
 from backend.knowledge.policies import policy_for
@@ -21,7 +22,7 @@ router = APIRouter()
 @router.get("/api/shop/{store_id}")
 def shop(store_id: int, request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    if not request.cookies.get("visitor"):
+    if not visitor_token(request):
         response.set_cookie(
             "visitor",
             secrets.token_hex(24),
@@ -42,6 +43,8 @@ def shop(store_id: int, request: Request, response: Response):
 
 @router.post("/api/shop/{store_id}/ask")
 def ask(store_id: int, a: Ask, request: Request):
+    require_safe_question(a.text)
+    a.text = redact(a.text)
     start = time.monotonic()
     with db.connect() as connection:
         items = products(connection, store(store_id))
@@ -61,7 +64,7 @@ def ask(store_id: int, a: Ask, request: Request):
     )
     call_id = uuid.uuid4().hex
     with db.begin() as connection:
-        visitor = request.cookies.get("visitor")
+        visitor = visitor_token(request)
         if visitor:
             query(
                 connection,

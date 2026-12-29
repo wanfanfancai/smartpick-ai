@@ -57,3 +57,4 @@ xxhash==4.1.0
 zstandard==0.26.0
 opentelemetry-sdk==1.46.2
 opentelemetry-semantic-conventions==0.67b2
+Pillow==13.0.0

@@ -5,9 +5,11 @@ from typing import TypedDict
 
 import httpx
 from langgraph.graph import END, START, StateGraph
+from pydantic import ConfigDict, Field
 
 from backend.core.model_client import MODEL_KEY, _complete
 from backend.core.schemas import Needs
+from backend.core.security import redact, suspicious
 
 
 class State(TypedDict, total=False):
@@ -64,14 +66,30 @@ def parse(message: str) -> dict:
     return needs
 
 
+def explicit_changes(message: str, *, comparing: bool = False) -> dict:
+    changes = parse(message)
+    if comparing:
+        changes.pop("model", None)
+    if "容量不限" in message or "不限容量" in message:
+        changes["capacity"] = None
+    if "不限型号" in message or "型号不限" in message:
+        changes["model"] = None
+    return changes
+
+
+class ExtractedNeeds(Needs):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    model: str | None = Field(None, pattern="^(17pro|17|air|16|17promax|16e)$")
+
+
 def extract(state: State) -> State:
     message = state["text"]
     patch = parse(message)
     mode = "本地规则"
     usage = 0
-    if state.get("live") and MODEL_KEY:
+    if state.get("live") and MODEL_KEY and not suspicious(message):
         try:
-            clean = re.sub(r"\d{7,}", "[已隐藏]", message)
+            clean = redact(message)
             response = _complete(
                 headers={"Authorization": "Bearer " + MODEL_KEY},
                 json=dict(
@@ -90,7 +108,7 @@ def extract(state: State) -> State:
             )
             response.raise_for_status()
             data = response.json()
-            needs = Needs.model_validate_json(data["choices"][0]["message"]["content"])
+            needs = ExtractedNeeds.model_validate_json(data["choices"][0]["message"]["content"])
             patch.update(needs.model_dump(exclude_none=True))
             # Explicit removal of a limit takes precedence over model-generated defaults.
             if "预算不限" in message or "不限预算" in message:

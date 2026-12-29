@@ -1,6 +1,6 @@
 # SmartPick AI · 消费电子零售助手
 
-SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.13 使用模拟门店、商品和库存，可在本地完整演示。
+SmartPick AI 是一个面向消费电子门店的 B2B2C MVP。顾客可以通过对话选机、查询门店政策和预约体验。店员可以在工作台确认接待、登记到店并查看咨询与预约数据。V0.14 使用模拟门店、商品和库存，可在本地完整演示。
 
 ![SmartPick AI 导购界面](docs/agent-result-1400.png)
 
@@ -63,6 +63,12 @@ cd smartpick-ai
 
 复跑评测、查看 BM25 与真实向量及 Cross-Encoder 的实测对比，以及了解迁移与回退步骤，见 [商户知识库](docs/04-知识库.md)。
 
+## V0.14 · Agent 安全与数据保留
+
+对话、知识检索和模型草稿共用可疑指令筛查与敏感文本处理。工具参数、资源权限和预约写入继续由服务端检查。可疑资料在工作台显示「已隔离」，无法预览正文、发布或向量化。图片接口仅在授权后解码 JPEG，校验像素并重新编码，原始 EXIF 不会发送给模型。
+
+浏览器写入核对同源。反向代理部署设置 `SMARTPICK_PUBLIC_ORIGIN` 为用户访问的 HTTPS 源，并启用 `SMARTPICK_SECURE_COOKIES=1`。登录按来源 IP 单独限流，默认每分钟 12 次，并限制并行密码验证。清理默认预览，部署方可以按保留策略执行。 [安全配置与数据保留](docs/07-安全与数据保留.md)
+
 ## 架构与工程取舍
 
 Vue 3、TypeScript 和 Vite 构建前端。FastAPI 装配 API 和静态页面。后端采用模块化单体，通过 SQLAlchemy 访问 SQLite，也提供 PostgreSQL 的 Compose 配置。
@@ -103,4 +109,4 @@ $env:DATABASE_URL = "sqlite:///" + ($bookingTestDb -replace '\\', '/')
 
 - 后端读取 `DASHSCOPE_API_KEY` 和可选的 `DASHSCOPE_BASE_URL`。导购默认使用 `qwen-plus`。在线演示使用虚构咨询和图片，调用可能计费。
 - Docker Compose 使用 PostgreSQL 17。设置 `POSTGRES_PASSWORD` 后运行 `docker compose up --build`。V0.7 已在独立 Compose 实例上验证 PostgreSQL 17.12、预约幂等、取消、数据库重启后持久化，以及桌面和手机上的门店转交与复测。
-- 员工会话持久化，演示认证默认关闭。外部试点前需配置 HTTPS、登录限流、真实库存及数据保留策略。
+- 员工会话持久化，演示认证默认关闭。外部试点前需配置 HTTPS、可信代理、共享登录配额或网关限流、真实库存及适用的数据保留策略。

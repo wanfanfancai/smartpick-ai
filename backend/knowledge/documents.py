@@ -9,23 +9,22 @@ import time
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from zipfile import ZipFile
 
 from docx import Document
 from docx.table import Table
 from fastapi import HTTPException
-from pypdf import PdfReader
 from sqlalchemy.exc import IntegrityError
 
 from backend.core.repository import db, query, rows, store
+from backend.core.security import redact, security_event, suspicious
 from backend.knowledge.chunking import Fragment, fragments
 from backend.knowledge.policies import POLICIES
+from backend.knowledge.uploads import MAX_BYTES as MAX_BYTES
+from backend.knowledge.uploads import MAX_CHARACTERS, PARSE_SLOTS, check_word, read_pdf
 
 REFERENCE = "Apple 中国大陆 · 产品与服务参考"
 GUIDE = "体验店服务指南"
 PDF_PATH = Path(__file__).resolve().parents[2] / "reference" / "Apple-China.pdf"
-MAX_BYTES = 5 * 1024 * 1024
-MAX_CHARACTERS = 50000
 EMBED_MODEL = "qwen3.7-text-embedding-flash"
 DIMENSIONS = 256
 
@@ -46,19 +45,13 @@ def pages(filename: str, raw: bytes, *, layout: bool = False) -> list[str]:
     suffix = Path(filename).suffix.lower()
     if not raw or len(raw) > MAX_BYTES:
         raise HTTPException(422, "文件为空或超过 5 MB")
+    if not PARSE_SLOTS.acquire(False):
+        raise HTTPException(429, "资料解析繁忙，请稍后重试", headers={"Retry-After": "1"})
     try:
         if suffix == ".pdf":
-            pdf = PdfReader(io.BytesIO(raw))
-            if pdf.is_encrypted or len(pdf.pages) > 60:
-                raise HTTPException(422, "仅支持未加密且不超过 60 页的 PDF")
-            return [
-                (p.extract_text(extraction_mode="layout") if layout else p.extract_text()) or ""
-                for p in pdf.pages
-            ]
+            return read_pdf(raw, layout)
         if suffix == ".docx":
-            with ZipFile(io.BytesIO(raw)) as archive:
-                if sum(i.file_size for i in archive.infolist()) > 24 * 1024 * 1024:
-                    raise HTTPException(422, "Word 文件解压后过大")
+            check_word(raw)
             lines = []
             for part in Document(io.BytesIO(raw)).iter_inner_content():
                 if isinstance(part, Table):
@@ -71,11 +64,18 @@ def pages(filename: str, raw: bytes, *, layout: bool = False) -> list[str]:
                     lines.append("#" * int(level[1]) + " " + part.text if level else part.text)
             return ["\n".join(lines)]
         if suffix in {".md", ".txt"}:
-            return [raw.decode("utf-8-sig")]
+            content = raw.decode("utf-8-sig")
+            if any(ord(c) < 32 and c not in "\t\n\r" for c in content):
+                raise ValueError("Unexpected text control character")
+            return [content]
     except HTTPException:
+        security_event("document_validation_rejected")
         raise
     except Exception as exc:
+        security_event("document_validation_rejected")
         raise HTTPException(422, "无法解析，请检查文件格式和编码") from exc
+    finally:
+        PARSE_SLOTS.release()
     raise HTTPException(422, "支持 PDF、DOCX、Markdown 和 UTF-8 文本")
 
 
@@ -111,6 +111,7 @@ def insert(
     content_hash=None,
     store_scope=-1,
     channel="dealer",
+    quarantine=False,
 ):
     version = query(
         conn,
@@ -122,8 +123,8 @@ def insert(
     query(
         conn,
         """insert into kb_docs(id,tenant,title,version,status,expires,created,remote,
-        source,content_hash,store_scope,channel)
-        values(:id,:t,:name,:version,:status,:expiry,:created,0,:source,:hash,:scope,:channel)""",
+        source,content_hash,store_scope,channel,reviewed)
+        values(:id,:t,:name,:version,:status,:expiry,:created,0,:source,:hash,:scope,:channel,1)""",
         source=source,
         hash=content_hash,
         scope=store_scope,
@@ -132,7 +133,7 @@ def insert(
         t=tenant,
         name=title,
         version=version,
-        status="published" if seed else "draft",
+        status="quarantined" if quarantine else ("published" if seed else "draft"),
         expiry=expiry,
         created=time.time_ns(),
     )
@@ -154,6 +155,17 @@ def insert(
 
 def initialize():
     with db.begin() as conn:
+        for doc in rows(conn, "select id,title,source from kb_docs where reviewed=0"):
+            parts = rows(conn, "select body from kb_parts where doc=:id order by seq", id=doc["id"])
+            text = "\n".join([doc["title"], doc["source"], *(p["body"] for p in parts)])
+            if suspicious(text) or redact(text) != text:
+                query(
+                    conn,
+                    "update kb_docs set status='quarantined',remote=0 where id=:id",
+                    id=doc["id"],
+                )
+                security_event("legacy_document_quarantined")
+            query(conn, "update kb_docs set reviewed=1 where id=:id", id=doc["id"])
         for tenant in (0, 1):
             if not query(
                 conn, "select count(*) from kb_docs where tenant=:t", t=tenant
@@ -241,7 +253,7 @@ def stored_vector(part: dict) -> list[float] | None:
 
 def prepare_index(store_id, parts, embed, remote_errors):
     doc = parts[0]
-    if doc["status"] == "archived" or doc["expires"] and doc["expires"] < today():
+    if doc["status"] not in ("draft", "published") or doc["expires"] and doc["expires"] < today():
         raise HTTPException(409, "资料已下架或过期，无法索引")
     with db.connect() as conn:
         candidates = rows(
@@ -298,7 +310,11 @@ def import_document(
     local_only: bool = False,
     channel: str = "dealer",
 ):
-    title = title.strip()
+    suspect_metadata = (
+        suspicious(title + " " + source) or redact(title + " " + source) != title + " " + source
+    )
+    title = redact(title.strip())
+    source = redact(source)
     if not title or len(title) > 80:
         raise HTTPException(422, "文档名称需要 1 至 80 字")
     if title in {REFERENCE, GUIDE}:
@@ -325,13 +341,19 @@ def import_document(
     ).scalar()
     if known:
         return known
+    parsed = fragments(contents, pdf=source.lower().endswith(".pdf"))
+    text = "\n".join(contents)
+    quarantine = suspect_metadata or suspicious(text) or redact(text) != text
+    if quarantine:
+        security_event("document_quarantined")
     try:
         return insert(
             conn,
             tenant,
             title,
-            fragments(contents, pdf=source.lower().endswith(".pdf")),
-            expiry_text,
+            [] if quarantine else parsed,
+            quarantine=quarantine,
+            expiry=expiry_text,
             source=source,
             content_hash=content_hash,
             store_scope=scope,
@@ -351,7 +373,9 @@ def documents(store_id: int) -> list[dict]:
             s=store_id,
         )
         for doc in docs:
-            if doc["expires"] and doc["expires"] < today():
+            doc["title"] = redact(doc["title"])
+            doc["source"] = redact(doc["source"])
+            if doc["status"] != "quarantined" and doc["expires"] and doc["expires"] < today():
                 doc["status"] = "expired"
         return docs
 
@@ -367,6 +391,8 @@ def change_status(conn, store_id: int, key: str, publish: bool):
     if not match:
         raise HTTPException(404, "文档不存在")
     doc = match[0]
+    if doc["status"] == "quarantined":
+        raise HTTPException(409, "文档已隔离，请核对并重新导入")
     if publish:
         if doc["expires"] and doc["expires"] < today():
             raise HTTPException(409, "该版本已过期")
@@ -390,10 +416,14 @@ def change_status(conn, store_id: int, key: str, publish: bool):
 def parts_for(store_id: int, key: str | None = None, *, channel: str | None = None) -> list[dict]:
     with db.connect() as conn:
         sql = """select d.title,d.version,d.expires,d.remote,d.store_scope,d.channel,d.source,d.status,p.*
-             from kb_docs d join kb_parts p on d.id=p.doc where d.tenant=:t and d.store_scope in (-1,:s) """
+             from kb_docs d join kb_parts p on d.id=p.doc where d.tenant=:t and d.reviewed=1 and d.store_scope in (-1,:s) """
         if key:
             parts = rows(
-                conn, sql + "and d.id=:id order by p.seq", t=merchant(store_id), id=key, s=store_id
+                conn,
+                sql + "and d.id=:id and d.status<>'quarantined' order by p.seq",
+                t=merchant(store_id),
+                id=key,
+                s=store_id,
             )
             if not parts:
                 raise HTTPException(404, "未找到该版本")

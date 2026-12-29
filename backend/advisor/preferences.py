@@ -7,6 +7,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import ConfigDict, Field, StrictBool
 
+from backend.advisor.guide import explicit_changes
 from backend.core.access import digest, owner
 from backend.core.repository import db, query, store
 from backend.core.schemas import Needs
@@ -49,9 +50,17 @@ def load(conn, merchant: int, visitor: str) -> dict | None:
 
 
 def overrides(turns: list[dict]) -> dict:
-    if not turns:
-        return {}
-    return turns[-1].get("overrides", turns[-1]["needs"])
+    newer = {}
+    for turn in reversed(turns):
+        if turn.get("overrides_explicit"):
+            return {**turn["overrides"], **newer}
+        if turn.get("mode") != "预约服务":
+            patch = explicit_changes(
+                turn["question"], comparing=any(r["tool"] == "compare" for r in turn["results"])
+            )
+            for field, value in patch.items():
+                newer.setdefault(field, value)
+    return newer
 
 
 def effective(store_id: int, visitor: str, turns: list[dict]) -> dict:

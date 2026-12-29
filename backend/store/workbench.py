@@ -12,6 +12,7 @@ from backend.core.access import audit, login_demo, login_employee, revoke, staff
 from backend.core.model_client import MODEL_KEY, _complete
 from backend.core.repository import db, query, rows, store
 from backend.core.schemas import Offer
+from backend.core.security import safe_model_text, security_event
 
 router = APIRouter()
 
@@ -26,11 +27,13 @@ class StaffLogin(BaseModel):
 def login(store_id: int, payload: StaffLogin, response: Response):
     store(store_id)
     response.headers["Cache-Control"] = "no-store"
-    if payload.username:
-        return login_employee(
-            payload.username.strip().lower(), payload.password, store_id, response
-        )
-    return login_demo(payload.code, store_id, response)
+    result = (
+        login_employee(payload.username.strip().lower(), payload.password, store_id, response)
+        if payload.username
+        else login_demo(payload.code, store_id, response)
+    )
+    security_event("staff_login_success")
+    return result
 
 
 @router.get("/api/staff/{store_id}/session")
@@ -211,7 +214,7 @@ def draft(store_id: int, visit_id: str, request: Request):
         )
         response.raise_for_status()
         data = response.json()
-        content = data["choices"][0]["message"]["content"].strip()
+        content = safe_model_text(data["choices"][0]["message"]["content"].strip())
         if (
             not content
             or len(content) > 120

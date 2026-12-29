@@ -21,5 +21,5 @@ if (!(Test-Path 'frontend/dist/index.html') -or (Get-Item 'frontend/dist/index.h
     if ($LASTEXITCODE) { throw 'Production build failed.' }
 }
 if ($DemoAuth) { $env:SMARTPICK_DEMO_AUTH = "1" }
-& .venv/Scripts/python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765
+& .venv/Scripts/python.exe -m uvicorn backend.main:app --host 127.0.0.1 --port 8765 --no-access-log
 

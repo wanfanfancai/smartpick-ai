@@ -8,6 +8,8 @@ services:
       DATABASE_URL: postgresql+psycopg://smartpick:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@db/smartpick
       STAFF_PIN: ${STAFF_PIN:-2468}
       SMARTPICK_DEMO_AUTH: ${SMARTPICK_DEMO_AUTH:-0}
+      SMARTPICK_PUBLIC_ORIGIN:
+      SMARTPICK_LOGIN_RPM: ${SMARTPICK_LOGIN_RPM:-12}
       SMARTPICK_SECURE_COOKIES: ${SMARTPICK_SECURE_COOKIES:-0}
       SMARTPICK_TURN_SECONDS: ${SMARTPICK_TURN_SECONDS:-15}
       SMARTPICK_UPSTREAM_CONCURRENCY: ${SMARTPICK_UPSTREAM_CONCURRENCY:-8}
@@ -15,6 +17,11 @@ services:
       SMARTPICK_MERCHANT_RPM: ${SMARTPICK_MERCHANT_RPM:-1200}
       DASHSCOPE_API_KEY:
       DASHSCOPE_BASE_URL:
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/api/shop/0', timeout=2).close()"]
       interval: 5s

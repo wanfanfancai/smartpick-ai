@@ -2,14 +2,17 @@
 
 import hashlib
 import os
+import re
 import secrets
 import time
 import uuid
 from dataclasses import dataclass
+from threading import BoundedSemaphore, Lock
 
 from fastapi import HTTPException, Request, Response
 
 from backend.core.repository import db, query, rows, store
+from backend.core.security import security_event
 
 SESSION_SECONDS = 8 * 3600
 DEMO_SECONDS = 3600
@@ -21,6 +24,8 @@ PERMISSIONS = {
 }
 # Demo sessions expire on the server too. They never represent an employee account.
 demo_sessions: dict[str, tuple[int, float]] = {}
+demo_lock = Lock()
+password_slots = BoundedSemaphore(2)
 
 
 @dataclass(frozen=True)
@@ -41,10 +46,15 @@ def demo_enabled() -> bool:
     return os.getenv("SMARTPICK_DEMO_AUTH") == "1"
 
 
+def visitor_token(req: Request) -> str | None:
+    value = req.cookies.get("visitor", "")
+    return value if re.fullmatch(r"[a-f0-9]{48}", value) else None
+
+
 def owner(req: Request):
-    if not req.cookies.get("visitor"):
-        raise HTTPException(401, "请刷新页面")
-    return req.cookies["visitor"]
+    if token := visitor_token(req):
+        return token
+    raise HTTPException(401, "请刷新页面")
 
 
 def digest(token: str) -> str:
@@ -75,7 +85,13 @@ def login_employee(username: str, password: str, store_id: int, response: Respon
         )
     # Match the password work factor for an unknown account.
     expected = accounts[0]["password"] if accounts else "0" * 32 + ":" + "0" * 128
-    actual = password_hash(password, bytes.fromhex(expected.split(":")[0]))
+    if not password_slots.acquire(False):
+        security_event("staff_login_saturated")
+        raise HTTPException(429, "登录请求繁忙，请稍后重试", headers={"Retry-After": "1"})
+    try:
+        actual = password_hash(password, bytes.fromhex(expected.split(":")[0]))
+    finally:
+        password_slots.release()
     if not secrets.compare_digest(actual, expected) or not accounts:
         raise HTTPException(403, "账号、密码或门店权限不匹配")
     account = accounts[0]
@@ -103,11 +119,12 @@ def login_demo(code: str, store_id: int, response: Response):
     ):
         raise HTTPException(403, "体验登录不可用或体验码错误")
     now = time.time()
-    for token, (_, expires) in list(demo_sessions.items()):
-        if expires <= now:
-            demo_sessions.pop(token, None)
     raw = secrets.token_urlsafe(32)
-    demo_sessions[raw] = (store_id, now + DEMO_SECONDS)
+    with demo_lock:
+        for token, (_, expires) in list(demo_sessions.items()):
+            if expires <= now:
+                demo_sessions.pop(token, None)
+        demo_sessions[raw] = (store_id, now + DEMO_SECONDS)
     session_cookie(response, raw, DEMO_SECONDS)
     return Employee("demo", "demo", store_id).public()
 
@@ -149,10 +166,16 @@ def staff(req: Request, store_id: int, permission: str | None = "desk") -> Emplo
 def revoke(req: Request, response: Response):
     raw = req.cookies.get("staff")
     if raw and len(raw) <= 128:
-        demo_sessions.pop(raw, None)
+        with demo_lock:
+            demo_sessions.pop(raw, None)
         with db.begin() as conn:
             query(conn, "delete from staff_sessions where token=:k", k=digest(raw))
-    response.delete_cookie("staff")
+    response.delete_cookie(
+        "staff",
+        httponly=True,
+        samesite="strict",
+        secure=os.getenv("SMARTPICK_SECURE_COOKIES") == "1",
+    )
 
 
 def audit(conn, request: Request, actor: Employee, store_id: int, action: str, target: str):

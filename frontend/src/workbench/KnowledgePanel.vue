@@ -17,6 +17,7 @@ const labels = {
   published: "已发布",
   archived: "已下架",
   expired: "已过期",
+  quarantined: "已隔离",
 };
 type Doc = {
   id: string;
@@ -115,7 +116,9 @@ function upload(event: Event) {
       );
     form.reset();
     await refresh();
-    await show(result);
+    if (docs.value.find((doc) => doc.id === result)?.status === "quarantined") {
+      emit("message", "资料含可疑指令或敏感信息，请核对后重新导入");
+    } else await show(result);
   });
 }
 async function show(id: string) {
@@ -239,19 +242,28 @@ function evaluate() {
             >
           </div>
           <button
+            v-if="d.status !== 'quarantined'"
             @click="selected === d.id ? (selected = '') : run(() => show(d.id))"
           >
             {{ selected === d.id ? "收起" : "预览" }}
           </button>
           <button
-            v-if="canWrite && live && !d.remote && d.status !== 'expired'"
+            v-if="
+              canWrite &&
+              live &&
+              !d.remote &&
+              d.status !== 'expired' &&
+              d.status !== 'quarantined'
+            "
             :disabled="busy"
             @click="update(d, true)"
           >
             Qwen 向量化
           </button>
           <button
-            v-if="canWrite && d.status !== 'expired'"
+            v-if="
+              canWrite && d.status !== 'expired' && d.status !== 'quarantined'
+            "
             :disabled="busy"
             :class="{ primary: d.status !== 'published' }"
             @click="update(d)"

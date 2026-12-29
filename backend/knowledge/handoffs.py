@@ -35,18 +35,17 @@ def initialize() -> None:
         )
 
 
-def enqueue(store_id: int, chat_id: str, turn_id: str, question: str) -> None:
-    with db.begin() as conn:
-        query(
-            conn,
-            """insert into knowledge_handoffs(id,s,chat_id,question,created)
-            values(:id,:s,:chat,:q,:t) on conflict(id) do nothing""",
-            id=turn_id,
-            s=store_id,
-            chat=chat_id,
-            q=question,
-            t=int(time.time()),
-        )
+def enqueue(conn, store_id: int, chat_id: str, turn_id: str, question: str) -> None:
+    query(
+        conn,
+        """insert into knowledge_handoffs(id,s,chat_id,question,created)
+        values(:id,:s,:chat,:q,:t) on conflict(id) do nothing""",
+        id=turn_id,
+        s=store_id,
+        chat=chat_id,
+        q=question,
+        t=int(time.time()),
+    )
 
 
 def submitted(conn, store_id: int, chat_id: str) -> list[str]:

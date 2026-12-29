@@ -15,8 +15,9 @@ from sqlalchemy.exc import IntegrityError
 
 from backend.core.access import audit, staff
 from backend.core.model_client import MODEL_KEY, _complete
-from backend.core.repository import db
+from backend.core.repository import db, query
 from backend.core.runtime import operation
+from backend.core.security import redact, require_safe_question, safe_model_text
 from backend.knowledge import documents as docs
 from backend.knowledge.knowledge_search import (
     NO_ANSWER,
@@ -32,7 +33,8 @@ router = APIRouter(prefix="/api/staff/{store_id}/knowledge")
 
 
 def answer(store_id: int, message: str, live: bool = False) -> dict:
-    clean = re.sub(r"\S+@\S+|\d{7,}", "[已隐藏]", message.strip())
+    require_safe_question(message)
+    clean = redact(message.strip())
     clean = re.sub(r"^(查资料|查文档|知识库)[：:，\s]*", "", clean)
     with operation("rag.answer") as span:
         result = search(store_id, clean, live)
@@ -91,6 +93,7 @@ def extract_answer(
             if (
                 isinstance(quoted, str)
                 and 6 <= len(quoted.strip())
+                and safe_model_text(quoted.strip()) == quoted.strip()
                 and quoted.strip() in body
                 and quoted.strip().endswith(("。", "！", "？"))
             ):
@@ -160,7 +163,10 @@ def upload(
     actor = staff(request, store_id, "knowledge_write")
     filename = PurePath((document.filename or "").replace(chr(92), "/")).name
     source = filename[-160:]
-    content = docs.pages(filename, document.file.read(docs.MAX_BYTES + 1), layout=True)
+    try:
+        content = docs.pages(filename, document.file.read(docs.MAX_BYTES + 1), layout=True)
+    finally:
+        document.file.close()
     with db.begin() as conn:
         key = docs.import_document(
             conn,
@@ -172,7 +178,15 @@ def upload(
             local_only=local_only,
             channel=channel,
         )
-        audit(conn, request, actor, store_id, "knowledge.upload", key)
+        status = query(conn, "select status from kb_docs where id=:id", id=key).scalar_one()
+        audit(
+            conn,
+            request,
+            actor,
+            store_id,
+            "knowledge.quarantine" if status == "quarantined" else "knowledge.upload",
+            key,
+        )
     return key
 
 

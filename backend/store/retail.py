@@ -1,15 +1,18 @@
 """Store policies, trade-in quotes and optional vision-assisted inspection."""
 
 import base64
+import io
 import os
 from typing import Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from PIL import Image, ImageOps
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from backend.core.model_client import MODEL_KEY, _complete
 from backend.core.repository import store
+from backend.core.security import security_event
 
 router = APIRouter()
 BASE_PRICES = {12: 700, 13: 1050, 14: 1450, 15: 2000, 16: 2800}
@@ -26,10 +29,11 @@ class Condition(BaseModel):
 
 class Photo(BaseModel):
     image: str = Field(max_length=1_400_000)
-    consent: bool
+    consent: StrictBool
 
 
 class Inspection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     wear: Literal["外观完好", "轻微划痕", "明显破损", "无法判断"]
 
 
@@ -50,9 +54,16 @@ def inspect(store_id: int, photo: Photo):
         raise HTTPException(400, "请授权图片分析并确认已配置模型")
     try:
         raw = base64.b64decode(photo.image, validate=True)
-        if not raw.startswith(b"\xff\xd8\xff") or not raw.endswith(b"\xff\xd9"):
-            raise ValueError
-    except ValueError as exc:
+        with Image.open(io.BytesIO(raw), formats=["JPEG"]) as image:
+            if max(image.size) > 2048 or image.width * image.height > 4_000_000:
+                raise ValueError
+            frame = ImageOps.exif_transpose(image).convert("RGB")
+            frame.thumbnail((960, 960))
+            output = io.BytesIO()
+            frame.save(output, format="JPEG", quality=85)
+            clean_image = base64.b64encode(output.getvalue()).decode("ascii")
+    except (ValueError, OSError, Image.DecompressionBombError) as exc:
+        security_event("photo_rejected")
         raise HTTPException(400, "请使用有效的手机照片") from exc
     try:
         response = _complete(
@@ -68,7 +79,7 @@ def inspect(store_id: int, photo: Photo):
                         "content": [
                             {
                                 "type": "image_url",
-                                "image_url": {"url": "data:image/jpeg;base64," + photo.image},
+                                "image_url": {"url": "data:image/jpeg;base64," + clean_image},
                             },
                             {
                                 "type": "text",

@@ -16,11 +16,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 
-from backend.advisor.guide import parse, rank
+from backend.advisor.guide import explicit_changes, rank
 from backend.core.model_client import MODEL_KEY, MODEL_URL, _client, _complete
 from backend.core.repository import PARTNER_STORE, db, products, slots, stores
 from backend.core.runtime import budget, capacity, operation, retry_read
 from backend.core.schemas import Needs
+from backend.core.security import safe_model_text
 from backend.knowledge.knowledge import answer
 from backend.knowledge.knowledge_search import NO_ANSWER, knowledge_intent
 from backend.knowledge.policies import policy_for
@@ -208,19 +209,17 @@ def decide(state: AgentState) -> AgentState:
         names.append("trade")
     if not names or re.search("预算|推荐|选机|想买|现货", message):
         names.append("recommend")
-    parsed = parse(message)
-    # Preserve an explicit constraint even when a provider ignores it.
-    change.update(parsed)
-    if "compare" in names:
+    comparing = "compare" in names
+    if comparing:
         change.pop("model", None)
-    if "容量不限" in message or "不限容量" in message:
-        change["capacity"] = None
-    if "不限型号" in message or "型号不限" in message:
-        change["model"] = None
-    needs = Needs.model_validate({**state["needs"], **change}).model_dump(exclude_none=True)
+    explicit = explicit_changes(message, comparing=comparing)
+    # Provider arguments may repeat inherited defaults. Only explicit text becomes an override.
+    needs = Needs.model_validate({**state["needs"], **change, **explicit}).model_dump(
+        exclude_none=True
+    )
     return dict(
         needs=needs,
-        changes=change,
+        changes=explicit,
         tools=list(dict.fromkeys(names)),
         compare_ids=list(dict.fromkeys(compared))[:3],
         mode=mode,
@@ -518,7 +517,8 @@ def stream_advice(state: AgentState):
                 sentence += choice["delta"].get("content") or ""
                 while match := re.search("[。！？\n]", sentence):
                     part, sentence = sentence[: match.end()], sentence[match.end() :]
-                    if part.strip() and not re.search(
-                        r"[\d¥元]|库存|价格|承诺|赠送|免费|已预约|折扣|优惠", part
-                    ):
-                        yield part.strip()
+                    if clean := safe_model_text(part.strip()):
+                        if not re.search(
+                            r"[\d¥元]|库存|价格|承诺|赠送|免费|已预约|折扣|优惠", clean
+                        ):
+                            yield clean

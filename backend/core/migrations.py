@@ -51,6 +51,7 @@ MIGRATIONS = {
         where status='published'""",
         "update kb_docs set remote=0",
     ),
+    5: ("alter table kb_docs add column reviewed int not null default 0",),
 }
 
 

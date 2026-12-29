@@ -3,7 +3,6 @@
 import hashlib
 import json
 import logging
-import re
 import time
 import uuid
 from collections.abc import Iterator
@@ -20,6 +19,7 @@ from backend.advisor.advisor import MODEL, AgentState, agent, stream_advice, tra
 from backend.core.access import owner
 from backend.core.repository import db, query, rows, store
 from backend.core.runtime import budget, operation
+from backend.core.security import redact, require_safe_question, suspicious
 from backend.knowledge.handoffs import enqueue, submitted
 from backend.knowledge.knowledge_search import NO_ANSWER, rewrite
 from backend.visits import booking
@@ -34,8 +34,8 @@ class Turn(BaseModel):
 
     @field_validator("text")
     @classmethod
-    def redact(cls, text: str) -> str:
-        clean = re.sub(r"\S+@\S+|\d{7,}", "[已隐藏]", text.strip())
+    def clean_text(cls, text: str) -> str:
+        clean = redact(text.strip())
         if not clean:
             raise ValueError("empty message")
         return clean
@@ -106,7 +106,14 @@ class Handoff(BaseModel):
 def handoff(store_id: int, chat_id: str, request: Request, payload: Handoff):
     if not payload.consent:
         raise HTTPException(422, "请先同意将该问题发给本店")
-    with db.connect() as conn:
+    with db.begin() as conn:
+        if not query(
+            conn,
+            "update chats set updated=updated where id=:id and s=:s and visitor=:visitor",
+            id=chat_id,
+            **scope(store_id, request),
+        ).rowcount:
+            raise HTTPException(404, "未找到本店会话")
         matches = rows(
             conn,
             """select t.payload from chat_turns t join chats c on c.id=t.chat_id
@@ -115,15 +122,15 @@ def handoff(store_id: int, chat_id: str, request: Request, payload: Handoff):
             revision=payload.revision,
             **scope(store_id, request),
         )
-    if not matches:
-        raise HTTPException(404, "未找到本店对话轮次")
-    turn = json.loads(matches[0]["payload"])
-    if turn["id"] != payload.turn_id or not any(
-        r["tool"] == "policy" and r["text"] == NO_ANSWER and not r.get("citation")
-        for r in turn["results"]
-    ):
-        raise HTTPException(409, "只有资料不足的问题可以转交")
-    enqueue(store_id, chat_id, turn["id"], turn["question"])
+        if not matches:
+            raise HTTPException(404, "未找到本店对话轮次")
+        turn = json.loads(matches[0]["payload"])
+        if turn["id"] != payload.turn_id or not any(
+            r["tool"] == "policy" and r["text"] == NO_ANSWER and not r.get("citation")
+            for r in turn["results"]
+        ):
+            raise HTTPException(409, "只有资料不足的问题可以转交")
+        enqueue(conn, store_id, chat_id, turn["id"], redact(turn["question"]))
     return {"id": turn["id"]}
 
 
@@ -137,9 +144,20 @@ def delete(store_id: int, chat_id: str, request: Request):
             **scope(store_id, request),
         ).rowcount:
             raise HTTPException(404, "未找到本店会话")
-        workflow.clear(conn, chat_id)
-        query(conn, "delete from chat_turns where chat_id=:id", id=chat_id)
+        purge_chat(conn, chat_id)
     return True
+
+
+def purge_chat(conn, chat_id: str) -> None:
+    """Remove chat-owned records under the caller's chat lock."""
+    workflow.clear(conn, chat_id)
+    query(conn, "delete from knowledge_handoffs where chat_id=:id", id=chat_id)
+    turns = rows(conn, "select payload from chat_turns where chat_id=:id", id=chat_id)
+    for row in turns:
+        key = json.loads(row["payload"])["id"]
+        query(conn, "delete from consultations where id=:id", id=key)
+        query(conn, "delete from calls where id=:id", id=key)
+    query(conn, "delete from chat_turns where chat_id=:id", id=chat_id)
 
 
 def event(kind: str, payload: object) -> str:
@@ -214,6 +232,7 @@ def booking_turn(question: str, chat: dict, result: dict, started: float) -> dic
         question=question,
         needs=turns[-1]["needs"] if turns else {},
         overrides=preferences.overrides(turns),
+        overrides_explicit=True,
         results=[result],
         mode="预约服务",
         model=None,
@@ -362,13 +381,14 @@ def process(store_id: int, who: str, chat: dict, payload: Turn, visitor_id: str)
         ),
         [],
     )
+    context = [redact(t["question"]) for t in turns[-32:] if not suspicious(t["question"])]
     state: AgentState = {
         "store_id": store_id,
         "message": payload.text,
         "needs": preferences.effective(store_id, who, turns),
         "previous": previous,
-        "context": [t["question"] for t in turns[-32:]],
-        "knowledge_question": rewrite(payload.text, [t["question"] for t in turns[-2:]]),
+        "context": context,
+        "knowledge_question": rewrite(payload.text, context[-2:]),
         "live": payload.live,
     }
     yield event("status", "正在理解本轮需求")
@@ -415,6 +435,7 @@ def process(store_id: int, who: str, chat: dict, payload: Turn, visitor_id: str)
         question=payload.text,
         needs=state["needs"],
         overrides={**preferences.overrides(turns), **state["changes"]},
+        overrides_explicit=True,
         results=state["results"],
         mode=state["mode"],
         model=MODEL if state["mode"] == "Qwen 工具调用" else None,
@@ -436,6 +457,7 @@ def stop(store_id: int, chat_id: str, run_id: str, request: Request):
 
 @router.post("/{chat_id}/stream")
 def stream(store_id: int, chat_id: str, request: Request, payload: Turn):
+    require_safe_question(payload.text)
     chat = read(store_id, chat_id, request)
     if chat["revision"] != payload.revision:
         raise HTTPException(409, "会话已更新，请重新打开")

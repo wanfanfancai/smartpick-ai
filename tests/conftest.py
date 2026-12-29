@@ -8,6 +8,7 @@ tmp = tempfile.TemporaryDirectory()
 os.environ["DATABASE_URL"] = "sqlite:///" + str(Path(tmp.name) / "test.db")
 # TestClient shares one synthetic IP across all test cases. Quota tests
 # instantiate a separate app with explicit low thresholds.
+os.environ["SMARTPICK_LOGIN_RPM"] = "2000"
 os.environ["SMARTPICK_VISITOR_RPM"] = "2000"
 os.environ["SMARTPICK_MERCHANT_RPM"] = "10000"
 os.environ["STAFF_PIN"] = "1234"

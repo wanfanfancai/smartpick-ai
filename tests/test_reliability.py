@@ -67,12 +67,12 @@ def test_limits(monkeypatch):
     monkeypatch.setattr("backend.core.traffic.Quotas.clock", staticmethod(lambda: 123.5))
     instance = create_app()
     user = TestClient(instance)
-    user.cookies.set("visitor", "visitor1")
+    user.cookies.set("visitor", "a" * 48)
     assert user.get(PREF).is_success
     blocked = user.get(PREF)
     assert blocked.status_code == 429 and int(blocked.headers["retry-after"]) > 0
     other = TestClient(instance)
-    other.cookies.set("visitor", "visitor2")
+    other.cookies.set("visitor", "b" * 48)
     assert other.get(PREF.replace("/0/", "/1/")).is_success
     assert TestClient(instance).get(PREF).status_code == 429
 

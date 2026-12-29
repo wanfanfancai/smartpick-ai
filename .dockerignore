@@ -10,6 +10,7 @@
 !backend/**
 !scripts/
 !scripts/manage_staff.py
+!scripts/retention.py
 !reference/
 !reference/**
 frontend/node_modules/
