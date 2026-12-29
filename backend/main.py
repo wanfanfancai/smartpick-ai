@@ -18,7 +18,7 @@ def create_app() -> FastAPI:
     workflow.cleanup()
     documents.initialize()
     handoffs.initialize()
-    application = FastAPI(title="SmartPick", version="0.12.0")
+    application = FastAPI(title="SmartPick", version="0.13.0")
 
     application.add_middleware(Traffic)
     for module in (

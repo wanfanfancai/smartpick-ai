@@ -26,8 +26,11 @@ type Doc = {
   status: keyof typeof labels;
   expires: string;
   remote: number;
+  source: string;
+  channel: "dealer" | "official" | "all";
+  store_scope: number;
 };
-type Part = { body: string; seq: number; page: number };
+type Part = { body: string; seq: number; page: number; section?: string };
 type Reply = {
   answer: string;
   source: string;
@@ -46,6 +49,8 @@ type Report = {
   false_refusal: number;
   ms: number;
   degraded: number;
+  p95_ms: number;
+  corpus: string;
   rows: Check[];
 };
 const report = ref<Report>();
@@ -130,12 +135,12 @@ function update(d: Doc, index = false) {
     !index &&
     published &&
     !confirm(
-      "确认资料允许对客展示？发布后同商户各门店立即生效，同名旧版会自动下架。",
+      "确认资料允许在设置的门店和渠道对客展示？同范围的同名旧版会自动下架。",
     )
   )
     return;
   run(async () => {
-    if (index) await api(base + "/" + d.id + "/embed", {});
+    if (index) await api(base + "/" + d.id + "/embed", { consent: true });
     else await api(base + "/" + d.id, { published }, "PATCH");
     await refresh();
   });
@@ -196,6 +201,18 @@ function evaluate() {
           accept=".txt,.md,.pdf,.docx"
         />
         <label>有效期至 <input type="date" name="expires" /></label>
+        <label
+          ><input type="checkbox" name="local_only" value="true" />
+          仅适用于本门店</label
+        >
+        <label
+          >适用渠道
+          <select name="channel">
+            <option value="dealer">授权经销商</option>
+            <option value="official">Apple Store 直营</option>
+            <option value="all">两种渠道</option>
+          </select>
+        </label>
         <button class="primary" :disabled="busy">上传并预览</button>
         <small
           >支持文字 PDF、DOCX、Markdown、TXT，最大 5
@@ -209,7 +226,16 @@ function evaluate() {
             ><small
               >{{ labels[d.status] }} · {{ d.parts }} 个片段 ·
               {{ d.remote ? "已向量化" : "本地索引" }} ·
-              {{ d.expires || "长期有效" }}</small
+              {{ d.expires || "长期有效" }} ·
+              {{ d.store_scope < 0 ? "全商户" : "本门店" }} ·
+              {{
+                d.channel === "official"
+                  ? "直营"
+                  : d.channel === "dealer"
+                    ? "经销商"
+                    : "两种渠道"
+              }}
+              <template v-if="d.source"> · {{ d.source }}</template></small
             >
           </div>
           <button
@@ -235,7 +261,9 @@ function evaluate() {
         </div>
         <div v-if="selected === d.id" class="parts">
           <p v-for="p in preview" :key="p.seq">
-            <small>第 {{ p.page }} 页 · 片段 {{ p.seq }}</small
+            <small
+              >第 {{ p.page }} 页 · 片段 {{ p.seq
+              }}<template v-if="p.section"> · {{ p.section }}</template></small
             >{{ p.body }}
           </p>
         </div>
@@ -282,8 +310,8 @@ function evaluate() {
         Recall@3 {{ percent(report.recall3) }} · 依据正确率
         {{ percent(report.grounded) }} · 应拒答命中率
         {{ percent(report.refusal) }} · 误拒答率
-        {{ percent(report.false_refusal) }} · {{ report.ms }} ms · 降级
-        {{ report.degraded }} 次
+        {{ percent(report.false_refusal) }} · P95 {{ report.p95_ms }} ms · 降级
+        {{ report.degraded }} 次 · 语料 {{ report.corpus }}
       </p>
       <article v-for="c in checks" :key="c.question">
         <strong>{{ c.ok ? "✓ 通过" : "需检查" }} · {{ c.question }}</strong

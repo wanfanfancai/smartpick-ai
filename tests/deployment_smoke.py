@@ -66,10 +66,30 @@ def smoke(base_url: str, db_container: str, app_container: str | None = None) ->
         assert client.get(prefs).json() is None
         assert client.get(path).raise_for_status().json()["revision"] == 4
         client.post("/api/staff/0/login", json={"code": os.environ["STAFF_PIN"]}).raise_for_status()
+        knowledge = "/api/staff/0/knowledge"
+        document = dict(title="部署验收青桐寄存", local_only="true")
+        files = {"document": ("smoke.md", "# 青桐寄存\n\n青桐寄存期限为3天。".encode())}
+        saved = client.post(knowledge, data=document, files=files).raise_for_status().json()
+        assert client.post(knowledge, data=document, files=files).raise_for_status().json() == saved
+        path = knowledge + "/" + saved
+        client.patch(path, json={"published": True}).raise_for_status()
+        reply = (
+            client.post(knowledge + "/query", json={"text": "青桐寄存期限"})
+            .raise_for_status()
+            .json()
+        )
+        assert "3天" in reply["answer"] and reply["citation"]["section"] == "青桐寄存"
+        client.patch(path, json={"published": False}).raise_for_status()
+        assert (
+            client.post(knowledge + "/query", json={"text": "青桐寄存期限"})
+            .raise_for_status()
+            .json()["citation"]
+            is None
+        )
         staff_visits = client.get("/api/staff/0").raise_for_status().json()["visits"]
         assert [v["status"] for v in staff_visits if v["id"] == record["id"]] == ["已取消"]
     print(
-        "Compose smoke passed: static page, booking, idempotency, cancellation, restart persistence"
+        "Compose smoke passed: static page, booking, idempotency, cancellation, restart persistence, knowledge publication"
     )
 
 

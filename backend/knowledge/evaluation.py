@@ -1,13 +1,16 @@
 """Fixed local benchmark. Expected phrases are independent of the retrieved body."""
 
+import json
+import math
 import time
+from collections.abc import Callable
 
 from fastapi import APIRouter, Request
 
 from backend.core.access import staff
-from backend.knowledge.documents import GUIDE, REFERENCE
+from backend.knowledge.documents import GUIDE, REFERENCE, digest, parts_for
 from backend.knowledge.knowledge import extract_answer
-from backend.knowledge.knowledge_search import NO_ANSWER, search
+from backend.knowledge.knowledge_search import NO_ANSWER, Strategy, rewrite, search
 
 router = APIRouter(prefix="/api/staff/{store_id}/knowledge")
 CASES = [
@@ -33,11 +36,33 @@ CASES = [
 
 
 def evaluate_case(
-    store_id: int, question: str, title: str | None, number: int | None, phrase: str
+    store_id: int,
+    question: str,
+    title: str | None,
+    number: int | None,
+    phrase: str,
+    *,
+    corpus: list[dict] | None = None,
+    previous: tuple[str, ...] = (),
+    strategy: Strategy = "hybrid",
+    rrf_constant: int = 20,
+    rerank: bool = True,
+    vector: list[float] | None = None,
+    semantic_ranker: Callable | None = None,
 ) -> dict:
     start = time.monotonic()
-    result = search(store_id, question)
-    reply = extract_answer(store_id, question, False, result)
+    expanded = rewrite(question, list(previous))
+    result = search(
+        store_id,
+        expanded,
+        corpus=corpus,
+        strategy=strategy,
+        rrf_constant=rrf_constant,
+        rerank=rerank,
+        vector=vector,
+        semantic_ranker=semantic_ranker,
+    )
+    reply = extract_answer(store_id, expanded, False, result, corpus=corpus)
     hit = reply["citation"]
 
     def matches(item):
@@ -59,11 +84,11 @@ def evaluate_case(
         ms=round((time.monotonic() - start) * 1000, 2),
         mode=reply["mode"],
         degraded="降级" in reply["mode"],
+        conflict=result["conflict"],
     )
 
 
-def report(store_id: int) -> dict:
-    rows = [evaluate_case(store_id, *case) for case in CASES]
+def summarize(rows: list[dict]) -> dict:
     positives = [r for r in rows if r["answerable"]]
     negatives = [r for r in rows if not r["answerable"]]
     answered = [r for r in rows if not r["refused"]]
@@ -81,15 +106,45 @@ def report(store_id: int) -> dict:
         refusal=rate(negatives, "refused"),
         false_refusal=rate(positives, "refused"),
         ms=round(sum(r["ms"] for r in rows), 2),
+        p95_ms=sorted(r["ms"] for r in rows)[math.ceil(0.95 * len(rows)) - 1] if rows else None,
         degraded=sum(r["degraded"] for r in rows),
         rows=rows,
     )
 
 
+def snapshot_id(corpus: list[dict]) -> str:
+    fields = (
+        "title",
+        "version",
+        "seq",
+        "page",
+        "body",
+        "section",
+        "store_scope",
+        "channel",
+        "embedding_model",
+        "embedding_hash",
+        "embedding",
+    )
+    parts = sorted(json.dumps([p[name] for name in fields], ensure_ascii=False) for p in corpus)
+    return digest(json.dumps(parts, ensure_ascii=False))[:16]
+
+
+def report(store_id: int) -> dict:
+    corpus = parts_for(store_id)
+    return {
+        **summarize([evaluate_case(store_id, *case, corpus=corpus) for case in CASES]),
+        "corpus": snapshot_id(corpus),
+        "embedding_requests": 0,
+        "provider_cost": 0,
+    }
+
+
 @router.post("/eval")
 def legacy(store_id: int, request: Request):
     staff(request, store_id, "knowledge_read")
-    return [evaluate_case(store_id, *case) for case in CASES[:14]]
+    corpus = parts_for(store_id)
+    return [evaluate_case(store_id, *case, corpus=corpus) for case in CASES[:14]]
 
 
 @router.post("/report")

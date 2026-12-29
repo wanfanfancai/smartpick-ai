@@ -21,7 +21,7 @@ from backend.core.access import owner
 from backend.core.repository import db, query, rows, store
 from backend.core.runtime import budget, operation
 from backend.knowledge.handoffs import enqueue, submitted
-from backend.knowledge.knowledge_search import NO_ANSWER
+from backend.knowledge.knowledge_search import NO_ANSWER, rewrite
 from backend.visits import booking
 
 router = APIRouter(prefix="/api/shop/{store_id}/chats")
@@ -368,6 +368,7 @@ def process(store_id: int, who: str, chat: dict, payload: Turn, visitor_id: str)
         "needs": preferences.effective(store_id, who, turns),
         "previous": previous,
         "context": [t["question"] for t in turns[-32:]],
+        "knowledge_question": rewrite(payload.text, [t["question"] for t in turns[-2:]]),
         "live": payload.live,
     }
     yield event("status", "正在理解本轮需求")

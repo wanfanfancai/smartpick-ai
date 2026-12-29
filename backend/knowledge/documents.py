@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import math
 import re
 import time
 import uuid
@@ -17,6 +18,7 @@ from pypdf import PdfReader
 from sqlalchemy.exc import IntegrityError
 
 from backend.core.repository import db, query, rows, store
+from backend.knowledge.chunking import Fragment, fragments
 from backend.knowledge.policies import POLICIES
 
 REFERENCE = "Apple 中国大陆 · 产品与服务参考"
@@ -24,6 +26,12 @@ GUIDE = "体验店服务指南"
 PDF_PATH = Path(__file__).resolve().parents[2] / "reference" / "Apple-China.pdf"
 MAX_BYTES = 5 * 1024 * 1024
 MAX_CHARACTERS = 50000
+EMBED_MODEL = "qwen3.7-text-embedding-flash"
+DIMENSIONS = 256
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf8")).hexdigest()
 
 
 def merchant(store_id: int) -> int:
@@ -34,7 +42,7 @@ def today() -> str:
     return datetime.now(timezone(timedelta(hours=8))).date().isoformat()
 
 
-def pages(filename: str, raw: bytes) -> list[str]:
+def pages(filename: str, raw: bytes, *, layout: bool = False) -> list[str]:
     suffix = Path(filename).suffix.lower()
     if not raw or len(raw) > MAX_BYTES:
         raise HTTPException(422, "文件为空或超过 5 MB")
@@ -43,7 +51,10 @@ def pages(filename: str, raw: bytes) -> list[str]:
             pdf = PdfReader(io.BytesIO(raw))
             if pdf.is_encrypted or len(pdf.pages) > 60:
                 raise HTTPException(422, "仅支持未加密且不超过 60 页的 PDF")
-            return [p.extract_text() or "" for p in pdf.pages]
+            return [
+                (p.extract_text(extraction_mode="layout") if layout else p.extract_text()) or ""
+                for p in pdf.pages
+            ]
         if suffix == ".docx":
             with ZipFile(io.BytesIO(raw)) as archive:
                 if sum(i.file_size for i in archive.infolist()) > 24 * 1024 * 1024:
@@ -51,9 +62,13 @@ def pages(filename: str, raw: bytes) -> list[str]:
             lines = []
             for part in Document(io.BytesIO(raw)).iter_inner_content():
                 if isinstance(part, Table):
-                    lines.extend(" | ".join(c.text for c in r.cells) for r in part.rows)
+                    lines.extend(
+                        "| " + " | ".join(c.text for c in r.cells) + " |" for r in part.rows
+                    )
                 else:
-                    lines.append(part.text)
+                    style = part.style.name or ""
+                    level = re.fullmatch(r"Heading ([1-6])", style)
+                    lines.append("#" * int(level[1]) + " " + part.text if level else part.text)
             return ["\n".join(lines)]
         if suffix in {".md", ".txt"}:
             return [raw.decode("utf-8-sig")]
@@ -85,7 +100,17 @@ def chunks(contents: list[str]) -> list[tuple[int, str]]:
 
 
 def insert(
-    conn, tenant: int, title: str, parts: list[tuple[int, str]], expiry: str = "", seed=False
+    conn,
+    tenant: int,
+    title: str,
+    parts: list[tuple[int, str]] | list[Fragment],
+    expiry: str = "",
+    seed=False,
+    *,
+    source="",
+    content_hash=None,
+    store_scope=-1,
+    channel="dealer",
 ):
     version = query(
         conn,
@@ -96,8 +121,13 @@ def insert(
     key = uuid.uuid4().hex
     query(
         conn,
-        """insert into kb_docs(id,tenant,title,version,status,expires,created,remote)
-        values(:id,:t,:name,:version,:status,:expiry,:created,0)""",
+        """insert into kb_docs(id,tenant,title,version,status,expires,created,remote,
+        source,content_hash,store_scope,channel)
+        values(:id,:t,:name,:version,:status,:expiry,:created,0,:source,:hash,:scope,:channel)""",
+        source=source,
+        hash=content_hash,
+        scope=store_scope,
+        channel=channel,
         id=key,
         t=tenant,
         name=title,
@@ -106,68 +136,206 @@ def insert(
         expiry=expiry,
         created=time.time_ns(),
     )
-    for number, (page, text) in enumerate(parts, 1):
+    for number, entry in enumerate(parts, 1):
+        part = entry if isinstance(entry, Fragment) else Fragment(*entry)
         query(
             conn,
-            "insert into kb_parts(doc,seq,page,body) values(:doc,:seq,:page,:body)",
+            """insert into kb_parts(doc,seq,page,body,section,parent_seq)
+            values(:doc,:seq,:page,:body,:section,:parent)""",
             doc=key,
             seq=number,
-            page=page,
-            body=text,
+            page=part.page,
+            body=part.body,
+            section=part.section,
+            parent=part.parent,
         )
     return key
 
 
 def initialize():
     with db.begin() as conn:
-        for ddl in [
-            """create table if not exists kb_docs(id text primary key,tenant int not null,title text not null,version int not null,status text not null,expires text not null,created bigint,remote int,unique(tenant,title,version))""",
-            """create table if not exists kb_parts(doc text references kb_docs(id),seq int,page int,body text,embedding text,primary key(doc,seq))""",
-            "create unique index if not exists kb_active on kb_docs(tenant,title) where status='published'",
-        ]:
-            query(conn, ddl)
         for tenant in (0, 1):
             if not query(
                 conn, "select count(*) from kb_docs where tenant=:t", t=tenant
             ).scalar_one():
                 sections = [(1, title + "\n" + body) for title, _, body in POLICIES]
                 insert(conn, tenant, GUIDE, sections, seed=True)
-            if not query(
-                conn,
-                "select count(*) from kb_docs where tenant=:t and title=:title",
-                t=tenant,
-                title=REFERENCE,
-            ).scalar_one():
-                raw = PDF_PATH.read_bytes()
-                parts = chunks(pages(PDF_PATH.name, raw))
-                key = insert(conn, tenant, REFERENCE, parts, seed=True)
-                index = json.loads(PDF_PATH.with_suffix(".json").read_text(encoding="utf8"))
-                if index["sha256"] == hashlib.sha256(raw).hexdigest() and len(parts) == len(
-                    index["vectors"]
-                ):
-                    for seq, vector in enumerate(index["vectors"], 1):
-                        query(
-                            conn,
-                            "update kb_parts set embedding=:v where doc=:key and seq=:seq",
-                            v=json.dumps(vector),
-                            key=key,
-                            seq=seq,
-                        )
-                    query(conn, "update kb_docs set remote=1 where id=:id", id=key)
+            install_reference(conn, tenant)
 
 
-def import_document(conn, store_id: int, title: str, contents: list[str], expiry: date | None):
-    if not title.strip() or len(title) > 80:
+def install_reference(conn, tenant: int):
+    ref = (
+        query(
+            conn,
+            "select id,remote from kb_docs where tenant=:t and title=:name and version=1",
+            t=tenant,
+            name=REFERENCE,
+        )
+        .mappings()
+        .first()
+    )
+    if ref and ref["remote"]:
+        return
+    raw = PDF_PATH.read_bytes()
+    parts = chunks(pages(PDF_PATH.name, raw))
+    key = (
+        ref["id"]
+        if ref
+        else insert(conn, tenant, REFERENCE, parts, seed=True, source=PDF_PATH.name, channel="all")
+    )
+    current = rows(conn, "select seq,page,body from kb_parts where doc=:id order by seq", id=key)
+    index = json.loads(PDF_PATH.with_suffix(".json").read_text(encoding="utf8"))
+    if (
+        [(p["page"], p["body"]) for p in current] != parts
+        or index["model"] != EMBED_MODEL
+        or index["sha256"] != hashlib.sha256(raw).hexdigest()
+        or len(parts) != len(index["vectors"])
+    ):
+        return
+    for part, vector in zip(current, index["vectors"], strict=True):
+        save_vector(conn, key, part, vector)
+    query(
+        conn,
+        "update kb_docs set remote=1,channel='all',source=:source where id=:id",
+        source=PDF_PATH.name,
+        id=key,
+    )
+
+
+def save_vector(conn, key: str, part: dict, vector: list[float]):
+    query(
+        conn,
+        """update kb_parts set embedding=:vector,embedding_model=:model,embedding_hash=:hash
+        where doc=:key and seq=:seq""",
+        key=key,
+        seq=part["seq"],
+        vector=json.dumps(vector),
+        model=EMBED_MODEL,
+        hash=digest(part["body"]),
+    )
+
+
+def valid_vector(vector) -> bool:
+    return (
+        isinstance(vector, list)
+        and len(vector) == DIMENSIONS
+        and all(type(value) in (int, float) and math.isfinite(value) for value in vector)
+        and any(vector)
+    )
+
+
+def stored_vector(part: dict) -> list[float] | None:
+    if (
+        not part["remote"]
+        or not part["embedding"]
+        or part["embedding_model"] != EMBED_MODEL
+        or part["embedding_hash"] != digest(part["body"])
+    ):
+        return None
+    try:
+        vector = json.loads(part["embedding"])
+        return vector if valid_vector(vector) else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def prepare_index(store_id, parts, embed, remote_errors):
+    doc = parts[0]
+    if doc["status"] == "archived" or doc["expires"] and doc["expires"] < today():
+        raise HTTPException(409, "资料已下架或过期，无法索引")
+    with db.connect() as conn:
+        candidates = rows(
+            conn,
+            """select p.*, d.remote from kb_parts p join kb_docs d on d.id=p.doc
+            where d.tenant=:t and d.title=:title and d.store_scope=:scope and d.channel=:channel
+            and d.remote=1 and p.embedding_model=:model""",
+            t=merchant(store_id),
+            title=doc["title"],
+            scope=doc["store_scope"],
+            channel=doc["channel"],
+            model=EMBED_MODEL,
+        )
+    vectors = {}
+    for part in candidates:
+        if vector := stored_vector(part):
+            vectors.setdefault(part["body"], vector)
+    missing = list(dict.fromkeys(p["body"] for p in parts if p["body"] not in vectors))
+    if missing:
+        try:
+            generated = embed(missing)
+            if len(generated) != len(missing) or not all(map(valid_vector, generated)):
+                raise ValueError("invalid embeddings")
+            vectors.update(zip(missing, generated, strict=True))
+        except remote_errors as exc:
+            raise HTTPException(503, "向量服务不可用，原索引仍可使用") from exc
+    return vectors
+
+
+def save_index(conn, store_id, key, parts, vectors):
+    if not query(
+        conn,
+        """update kb_docs set remote=1 where id=:id and tenant=:tenant
+        and store_scope in (-1,:s) and status in ('draft','published')
+        and (expires='' or expires>=:today)""",
+        id=key,
+        tenant=merchant(store_id),
+        s=store_id,
+        today=today(),
+    ).rowcount:
+        raise HTTPException(409, "资料已下架或过期，索引未更新")
+    for part in parts:
+        save_vector(conn, key, part, vectors[part["body"]])
+
+
+def import_document(
+    conn,
+    store_id: int,
+    title: str,
+    contents: list[str],
+    expiry: date | None,
+    *,
+    source: str = "",
+    local_only: bool = False,
+    channel: str = "dealer",
+):
+    title = title.strip()
+    if not title or len(title) > 80:
         raise HTTPException(422, "文档名称需要 1 至 80 字")
-    if title.strip() in {REFERENCE, GUIDE}:
+    if title in {REFERENCE, GUIDE}:
         raise HTTPException(422, "系统资料名称不可用于导入")
+    tenant = merchant(store_id)
+    scope = store_id if local_only else -1
+    expiry_text = expiry.isoformat() if expiry else ""
+    content_hash = digest(
+        json.dumps(
+            [p.replace("\r\n", "\n").replace("\r", "\n").strip() for p in contents],
+            ensure_ascii=False,
+        )
+    )
+    known = query(
+        conn,
+        """select id from kb_docs where tenant=:tenant and title=:title and
+        store_scope=:scope and channel=:channel and expires=:expiry and content_hash=:hash""",
+        tenant=tenant,
+        title=title,
+        scope=scope,
+        channel=channel,
+        expiry=expiry_text,
+        hash=content_hash,
+    ).scalar()
+    if known:
+        return known
     try:
         return insert(
             conn,
-            merchant(store_id),
-            title.strip(),
-            chunks(contents),
-            expiry.isoformat() if expiry else "",
+            tenant,
+            title,
+            fragments(contents, pdf=source.lower().endswith(".pdf")),
+            expiry_text,
+            source=source,
+            content_hash=content_hash,
+            store_scope=scope,
+            channel=channel,
         )
     except IntegrityError as exc:
         raise HTTPException(409, "版本冲突，请刷新重试") from exc
@@ -178,8 +346,9 @@ def documents(store_id: int) -> list[dict]:
         docs = rows(
             conn,
             """select d.*,(select count(*) from kb_parts p where p.doc=d.id) as parts
-        from kb_docs d where tenant=:t order by created desc""",
+        from kb_docs d where tenant=:t and store_scope in (-1,:s) order by created desc""",
             t=merchant(store_id),
+            s=store_id,
         )
         for doc in docs:
             if doc["expires"] and doc["expires"] < today():
@@ -189,7 +358,11 @@ def documents(store_id: int) -> list[dict]:
 
 def change_status(conn, store_id: int, key: str, publish: bool):
     match = rows(
-        conn, "select * from kb_docs where tenant=:t and id=:id", t=merchant(store_id), id=key
+        conn,
+        "select * from kb_docs where tenant=:t and id=:id and store_scope in (-1,:s)",
+        t=merchant(store_id),
+        id=key,
+        s=store_id,
     )
     if not match:
         raise HTTPException(404, "文档不存在")
@@ -199,7 +372,10 @@ def change_status(conn, store_id: int, key: str, publish: bool):
             raise HTTPException(409, "该版本已过期")
         query(
             conn,
-            "update kb_docs set status='archived' where tenant=:t and title=:name and status='published'",
+            """update kb_docs set status='archived' where tenant=:t and title=:name
+            and status='published' and store_scope=:scope and channel=:channel""",
+            scope=doc["store_scope"],
+            channel=doc["channel"],
             t=merchant(store_id),
             name=doc["title"],
         )
@@ -211,19 +387,24 @@ def change_status(conn, store_id: int, key: str, publish: bool):
     )
 
 
-def parts_for(store_id: int, key: str | None = None) -> list[dict]:
+def parts_for(store_id: int, key: str | None = None, *, channel: str | None = None) -> list[dict]:
     with db.connect() as conn:
-        sql = """select d.title,d.version,d.expires,d.remote,p.*
-             from kb_docs d join kb_parts p on d.id=p.doc where d.tenant=:t """
+        sql = """select d.title,d.version,d.expires,d.remote,d.store_scope,d.channel,d.source,d.status,p.*
+             from kb_docs d join kb_parts p on d.id=p.doc where d.tenant=:t and d.store_scope in (-1,:s) """
         if key:
-            parts = rows(conn, sql + "and d.id=:id order by p.seq", t=merchant(store_id), id=key)
+            parts = rows(
+                conn, sql + "and d.id=:id order by p.seq", t=merchant(store_id), id=key, s=store_id
+            )
             if not parts:
                 raise HTTPException(404, "未找到该版本")
             return parts
         return rows(
             conn,
             sql
-            + "and d.status='published' and (d.expires='' or d.expires>=:now) order by d.created desc,p.seq",
+            + """and d.status='published' and (d.expires='' or d.expires>=:now)
+            and (:channel='*' or d.channel in ('all',:channel)) order by d.created desc,p.seq""",
             t=merchant(store_id),
+            s=store_id,
+            channel=channel or "*",
             now=today(),
         )

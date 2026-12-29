@@ -5,18 +5,27 @@ import os
 import re
 import time
 from datetime import date
-from typing import Annotated
+from pathlib import PurePath
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
+from sqlalchemy.exc import IntegrityError
 
 from backend.core.access import audit, staff
 from backend.core.model_client import MODEL_KEY, _complete
-from backend.core.repository import db, query
+from backend.core.repository import db
 from backend.core.runtime import operation
 from backend.knowledge import documents as docs
-from backend.knowledge.knowledge_search import NO_ANSWER, REMOTE_ERRORS, embed, search, tokens
+from backend.knowledge.knowledge_search import (
+    NO_ANSWER,
+    REMOTE_ERRORS,
+    channel_for,
+    embed,
+    search,
+    tokens,
+)
 from backend.knowledge.policies import POLICIES
 
 router = APIRouter(prefix="/api/staff/{store_id}/knowledge")
@@ -37,8 +46,13 @@ def answer(store_id: int, message: str, live: bool = False) -> dict:
         return response
 
 
-def extract_answer(store_id: int, clean: str, live: bool, result: dict) -> dict:
+def extract_answer(
+    store_id: int, clean: str, live: bool, result: dict, *, corpus: list[dict] | None = None
+) -> dict:
     response = dict(answer=NO_ANSWER, source="", citation=None, tokens=0, mode=result["mode"])
+    if result.get("conflict"):
+        response["mode"] += " · 资料存在冲突，需门店核实"
+        return response
     if not result["hits"]:
         return response
     hit = result["hits"][0]
@@ -92,11 +106,17 @@ def extract_answer(store_id: int, clean: str, live: bool, result: dict) -> dict:
             segments, key=lambda s: len(tokens(clean).keys() & tokens(s).keys()), default=body
         )
     # Publication may change while an external model is running.
-    if not any(p["doc"] == hit["doc"] and p["seq"] == hit["seq"] for p in docs.parts_for(store_id)):
+    active = corpus if corpus is not None else docs.parts_for(store_id, channel=channel_for(clean))
+    if not any(
+        p["doc"] == hit["doc"] and p["seq"] == hit["seq"] and p["version"] == hit["version"]
+        for p in active
+    ):
         return response
     if hit["title"] == docs.REFERENCE and hit["page"] == 7:
         candidate = "仅适用于 Apple Store 渠道，授权经销商请向原销售门店核实。\n" + candidate
     source = f"{hit['title']} · v{hit['version']} · 第 {hit['page']} 页 · 片段 {hit['seq']}"
+    if hit.get("section"):
+        source += " · " + hit["section"]
     if hit["title"] == docs.GUIDE:
         source += " · " + POLICIES[hit["seq"] - 1][0]
     return {**response, "answer": candidate, "source": source, "citation": hit}
@@ -105,6 +125,10 @@ def extract_answer(store_id: int, clean: str, live: bool, result: dict) -> dict:
 class Question(BaseModel):
     text: str = Field(min_length=1, max_length=350)
     live: bool = False
+
+
+class IndexRequest(BaseModel):
+    consent: StrictBool
 
 
 class Publication(BaseModel):
@@ -130,11 +154,24 @@ def upload(
     title: Annotated[str, Form()],
     document: Annotated[UploadFile, File()],
     expires: Annotated[date | None, Form()] = None,
+    local_only: Annotated[bool, Form()] = False,
+    channel: Annotated[Literal["dealer", "official", "all"], Form()] = "dealer",
 ):
     actor = staff(request, store_id, "knowledge_write")
-    content = docs.pages(document.filename or "", document.file.read(docs.MAX_BYTES + 1))
+    filename = PurePath((document.filename or "").replace(chr(92), "/")).name
+    source = filename[-160:]
+    content = docs.pages(filename, document.file.read(docs.MAX_BYTES + 1), layout=True)
     with db.begin() as conn:
-        key = docs.import_document(conn, store_id, title, content, expires)
+        key = docs.import_document(
+            conn,
+            store_id,
+            title,
+            content,
+            expires,
+            source=source,
+            local_only=local_only,
+            channel=channel,
+        )
         audit(conn, request, actor, store_id, "knowledge.upload", key)
     return key
 
@@ -142,43 +179,40 @@ def upload(
 @router.get("/{key}/parts")
 def preview(store_id: int, key: str, request: Request):
     staff(request, store_id, "knowledge_read")
-    return [{k: p[k] for k in ("seq", "page", "body")} for p in docs.parts_for(store_id, key)]
+    return [
+        {k: p[k] for k in ("seq", "page", "body", "section", "parent_seq")}
+        for p in docs.parts_for(store_id, key)
+    ]
 
 
 @router.patch("/{key}")
 def publish(store_id: int, key: str, request: Request, action: Publication):
     actor = staff(request, store_id, "knowledge_write")
-    with db.begin() as conn:
-        docs.change_status(conn, store_id, key, action.published)
-        audit(
-            conn,
-            request,
-            actor,
-            store_id,
-            "knowledge.publish" if action.published else "knowledge.archive",
-            key,
-        )
+    try:
+        with db.begin() as conn:
+            docs.change_status(conn, store_id, key, action.published)
+            audit(
+                conn,
+                request,
+                actor,
+                store_id,
+                "knowledge.publish" if action.published else "knowledge.archive",
+                key,
+            )
+    except IntegrityError as exc:
+        raise HTTPException(409, "发布状态已更新，请刷新重试") from exc
     return True
 
 
 @router.post("/{key}/embed")
-def index_document(store_id: int, key: str, request: Request):
+def index_document(store_id: int, key: str, request: Request, payload: IndexRequest):
     actor = staff(request, store_id, "knowledge_write")
     parts = docs.parts_for(store_id, key)
-    try:
-        vectors = embed([p["body"] for p in parts])
-    except REMOTE_ERRORS as exc:
-        raise HTTPException(503, "向量服务不可用，原索引仍可使用") from exc
+    if not payload.consent:
+        raise HTTPException(422, "需要授权后才能向量化")
+    vectors = docs.prepare_index(store_id, parts, embed, REMOTE_ERRORS)
     with db.begin() as conn:
-        for part, vector in zip(parts, vectors, strict=True):
-            query(
-                conn,
-                "update kb_parts set embedding=:v where doc=:doc and seq=:s",
-                v=json.dumps(vector),
-                doc=key,
-                s=part["seq"],
-            )
-        query(conn, "update kb_docs set remote=1 where id=:id", id=key)
+        docs.save_index(conn, store_id, key, parts, vectors)
         audit(conn, request, actor, store_id, "knowledge.embed", key)
     return True
 

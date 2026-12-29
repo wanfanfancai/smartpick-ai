@@ -32,6 +32,25 @@ MIGRATIONS = {
             expires bigint not null, snapshot text not null)""",
         "create index booking_checkpoint_expiry on booking_checkpoints(expires)",
     ),
+    4: (
+        """create table if not exists kb_docs(id text primary key,tenant int not null,title text not null,version int not null,status text not null,expires text not null,created bigint,remote int,unique(tenant,title,version))""",
+        """create table if not exists kb_parts(doc text references kb_docs(id),seq int,page int,body text,embedding text,primary key(doc,seq))""",
+        "create unique index if not exists kb_active on kb_docs(tenant,title) where status='published'",
+        "alter table kb_docs add column content_hash text",
+        "alter table kb_docs add column source text not null default ''",
+        "alter table kb_docs add column store_scope int not null default -1",
+        "alter table kb_docs add column channel text not null default 'dealer'",
+        """create unique index kb_content on kb_docs(tenant,title,store_scope,channel,expires,content_hash)
+            where content_hash is not null""",
+        "alter table kb_parts add column section text not null default ''",
+        "alter table kb_parts add column parent_seq int",
+        "alter table kb_parts add column embedding_model text",
+        "alter table kb_parts add column embedding_hash text",
+        "drop index kb_active",
+        """create unique index kb_active on kb_docs(tenant,title,store_scope,channel)
+        where status='published'""",
+        "update kb_docs set remote=0",
+    ),
 }
 
 

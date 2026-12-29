@@ -86,6 +86,7 @@ class AgentState(TypedDict, total=False):
     context: list[str]
     changes: dict
     fallback: str
+    knowledge_question: str
 
 
 def plan_online(state: AgentState, items: list[dict]) -> tuple[list, int]:
@@ -194,7 +195,7 @@ def decide(state: AgentState) -> AgentState:
         compared = ids
     if len(set(ids)) >= 2 or re.search("对比|比较|区别|差别|哪两个|前两款", message):
         names.append("compare")
-    if policy_for(message) or knowledge_intent(message):
+    if policy_for(message) or knowledge_intent(state.get("knowledge_question", message)):
         names.append("policy")
     other = PARTNER_STORE[state["store_id"]]
     if re.search("附近|跨店|其他店|别的店|其他门店", message) or stores[other][:2] in message:
@@ -303,7 +304,7 @@ def execute_one(name: str, state: AgentState) -> dict:
             "进入换新估价，补充旧机容量、外观和电池健康度后可查看预估补差。最终抵扣以门店验机为准。"
         )
     else:
-        info = answer(sid, state["message"], state["live"])
+        info = answer(sid, state.get("knowledge_question", state["message"]), state["live"])
         source = info["source"]
         text = info["answer"]
         citation = info["citation"]

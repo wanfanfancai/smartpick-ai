@@ -1,5 +1,7 @@
 """Use a disposable server on 8766."""
 
+import os
+
 from playwright.sync_api import expect, sync_playwright
 
 
@@ -7,7 +9,7 @@ def check(browser, width):
     page = browser.new_page(viewport={"width": width, "height": 910})
     page.set_default_timeout(5000)
     page.on("dialog", lambda d: d.accept())
-    url = "http://127.0.0.1:8766/"
+    url = os.getenv("KNOWLEDGE_TEST_URL", "http://127.0.0.1:8766").rstrip("/") + "/"
     page.goto(url, wait_until="networkidle")
 
     def click(label):
@@ -29,12 +31,15 @@ def check(browser, width):
             "buffer": "雨伞借用期限为三天。请携带借用凭证归还。".encode(),
         }
     )
+    page.get_by_label("仅适用于本门店").check()
     click("上传并预览")
     expect(page.locator(".parts")).to_contain_text("三天")
     click("发布")
     expect(page.locator(".library article").first).to_contain_text("已发布")
+    expect(page.locator(".library article").first).to_contain_text("本门店")
     assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
-    page.screenshot(path=f"docs/kb-{width}.png", full_page=True)
+    if os.getenv("CAPTURE_KNOWLEDGE_SCREENSHOTS") == "1":
+        page.screenshot(path=f"docs/kb-{width}.png", full_page=True)
     click("检索测试")
     click("查询资料")
     expect(page.locator(".library .evidence")).to_contain_text("120")
