@@ -360,3 +360,200 @@ def test_status_rechecked_before_cancellation(chat):
         query(conn, "update visits set status='已到店' where id=:id", id=target["id"])
     assert chat.submit(card).status_code == 409
     assert chat.mine()[0]["status"] == "已到店"
+
+
+def checkpoint(chat):
+    with db.connect() as conn:
+        return (
+            query(
+                conn,
+                "select * from booking_checkpoints where chat_id=:id",
+                id=chat.url.split("/")[-1],
+            )
+            .mappings()
+            .first()
+        )
+
+
+def test_recover_offer_change_after_restart(chat):
+    from backend.main import create_app
+
+    draft = chat.ask("帮我约17 Pro Max明天最早的")
+    assert draft["tool"] == "draft"
+    assert draft["alternatives"][0]["s"] == 1
+    assert all(item["s"] in (0, 1) for item in draft["alternatives"])
+    first = checkpoint(chat)
+    assert "帮我约" not in first["snapshot"]
+    assert json.loads(first["snapshot"])["checkpoint"]["channel_values"]["stage"] == "choose_offer"
+    chosen = chat.ask("选第1个方案")
+    assert chosen["tool"] == "confirm" and chosen["draft"]["s"] == 1
+    old = chat.card()
+    assert checkpoint(chat)["task"] == first["task"]
+    restarted = TestClient(create_app())
+    assert restarted.post(chat.url + "/resume?revision=2").status_code == 401
+    restarted.get("/api/shop/0")
+    assert restarted.post(chat.url + "/resume?revision=2").status_code == 404
+    restarted.cookies.update(chat.user.cookies)
+    chat.user = restarted
+    path = chat.url + "/resume?revision=2"
+    assert chat.user.post(path.replace("/0/", "/2/")).status_code == 404
+    assert chat.user.post(path).json()["revision"] == 2
+    assert chat.user.post(path).json()["revision"] == 2
+    with db.begin() as conn:
+        query(conn, "update offers set base=base+30,v=v+1 where s=1 and i=4")
+    try:
+        restored = chat.user.post(path).raise_for_status().json()
+        assert restored["revision"] == 3
+        assert (
+            restored["turns"][-1]["results"][0]["draft"]["price"] == chosen["draft"]["price"] + 30
+        )
+        assert chat.submit(old).status_code == 409
+        assert chat.user.post(path).status_code == 409
+        assert not chat.mine()
+        new = chat.card()
+        reply = chat.submit(new).raise_for_status().json()
+        status = chat.user.get(chat.url + "/confirmation/3/" + new["card"] + "/create").json()
+        assert status == {"state": "recorded", "receipt": reply}
+        assert chat.submit(new).json() == reply
+        assert len(chat.mine()) == 1 and chat.mine()[0]["s"] == 1
+        assert not checkpoint(chat)
+    finally:
+        with db.begin() as conn:
+            query(conn, "update offers set base=base-30,v=v-1 where s=1 and i=4")
+
+
+@pytest.mark.parametrize("field", ["expires", "schema_version"])
+def test_expired_or_incompatible_checkpoint(chat, field):
+    chat.ask("帮我约17明晚最早的")
+    card = chat.card()
+    saved = checkpoint(chat)
+    with db.begin() as conn:
+        query(
+            conn,
+            "update booking_checkpoints set " + field + "=0 where task=:task",
+            task=saved["task"],
+        )
+    assert not chat.user.post(chat.url + "/resume?revision=1").json()["pending_task"]
+    assert chat.submit(card).status_code == 409
+    assert not chat.mine()
+    assert chat.ask("帮我约16明天最早的")["draft"]["i"] == 3
+    assert checkpoint(chat)["task"] != saved["task"]
+    assert chat.user.delete(chat.url).is_success
+    assert not checkpoint(chat)
+
+
+def test_no_progress_and_step_limit(chat, monkeypatch):
+    from backend.advisor import workflow
+
+    chat.ask("帮我约17明天最早的")
+    for _ in range(2):
+        chat.ask("帮我约17明天最早的")
+
+    def rejected(text, reason):
+        response = chat.user.post(chat.url + "/stream", json=dict(text=text, revision=3))
+        assert reason in response.text and chat.history()["revision"] == 3
+
+    rejected("帮我约17明天最早的", "未变化")
+    monkeypatch.setattr(workflow, "MAX_STEPS", 3)
+    rejected("改成后天", "上限")
+    assert chat.ask("放弃预约")["tool"] == "discard"
+    assert not checkpoint(chat) and not chat.mine()
+
+
+def test_partial_replan_only_on_verified_stock(chat, monkeypatch):
+    from backend.advisor import advisor
+
+    assert chat.ask("推荐 iPhone 17 Pro Max")["sold_out"]
+    results = chat.history()["turns"][-1]["results"]
+    assert [r["tool"] for r in results] == ["recommend", "nearby"]
+    assert results[1]["cards"][0]["store"] == 1
+    original = advisor.execute_one
+
+    def failed(name, state):
+        if name == "recommend":
+            raise httpx.ReadTimeout("unavailable")
+        return original(name, state)
+
+    monkeypatch.setattr(advisor, "execute_one", failed)
+    chat.ask("推荐 iPhone 17 Pro Max，查预约时段")
+    results = chat.history()["turns"][-1]["results"]
+    assert {r["tool"] for r in results} == {"recommend", "schedule"}
+    assert any("暂不可用" in r["text"] for r in results)
+    assert any(r["slots"] for r in results)
+
+
+def test_stop_query_suppresses_late_commit(chat, monkeypatch):
+    from threading import Event
+
+    from backend.advisor import advisor
+    from backend.core.runtime import request_id
+
+    ready, release = Event(), Event()
+    ids = []
+    original = advisor.execute_one
+
+    def paused(name, state):
+        ids.append(request_id.get())
+        ready.set()
+        release.wait(5)
+        return original(name, state)
+
+    monkeypatch.setattr(advisor, "execute_one", paused)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(
+            chat.user.post, chat.url + "/stream", json={"text": "推荐手机", "revision": 0}
+        )
+        try:
+            assert ready.wait(4)
+            path = chat.url + "/stop/" + ids[0]
+            assert not Chat().user.post(path).json()
+            assert chat.user.post(path).json()
+        finally:
+            release.set()
+        assert '"kind": "done"' not in future.result().text
+    assert chat.history()["revision"] == 0
+    assert not chat.user.post(path).json()
+
+
+def test_failed_partner_lookup_replans_once(chat, monkeypatch):
+    from backend.advisor import advisor
+
+    original = advisor.execute_one
+    calls = []
+
+    def read(name, state):
+        calls.append(name)
+        if name == "nearby":
+            raise httpx.PoolTimeout("busy")
+        return original(name, state)
+
+    monkeypatch.setattr(advisor, "execute_one", read)
+    chat.ask("其他门店有 iPhone 17 吗")
+    results = chat.history()["turns"][-1]["results"]
+    assert calls == ["nearby", "recommend"]
+    assert results[0]["failed"] and results[1]["cards"][0]["store"] == 0
+    assert "其他门店查询失败" in results[1]["text"]
+
+
+def test_resume_after_stock_loss_and_corrupt_snapshot(chat):
+    chat.ask("帮我约17明天最早的")
+    old = chat.card()
+    with db.begin() as conn:
+        original = query(conn, "select stock from offers where s=0 and i=1").scalar_one()
+        query(conn, "update offers set stock=0 where s=0 and i=1")
+    try:
+        fresh = chat.user.post(chat.url + "/resume?revision=1").raise_for_status().json()
+        assert fresh["turns"][-1]["results"][0]["alternatives"]
+        assert chat.submit(old).status_code == 409
+        with db.begin() as conn:
+            query(
+                conn,
+                "update booking_checkpoints set snapshot='{}' where chat_id=:id",
+                id=fresh["id"],
+            )
+        assert chat.user.post(chat.url + "/resume?revision=2").status_code == 409
+        assert chat.ask("放弃预约")["tool"] == "discard"
+        assert not checkpoint(chat) and not chat.mine()
+    finally:
+        with db.begin() as conn:
+            query(conn, "update offers set stock=:n where s=0 and i=1", n=original)

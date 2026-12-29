@@ -8,6 +8,7 @@ const props = defineProps<{
   stores: string[];
   active: boolean;
   busy: boolean;
+  restored?: boolean;
 }>();
 const emit = defineEmits<{
   send: [text: string];
@@ -33,6 +34,9 @@ function submit() {
 </script>
 <template>
   <section class="booking" v-if="choice || result.visits?.length">
+    <small role="status" v-if="active && restored"
+      >已恢复预约进度，请核对后继续。</small
+    >
     <template v-if="choice">
       <strong><CalendarDays :size="17" />{{ stores[choice.s] }}</strong>
       <div v-if="choice.name">
@@ -57,6 +61,18 @@ function submit() {
       </button>
     </div>
     <template v-if="active">
+      <div class="choices" v-if="result.alternatives?.length">
+        <button
+          type="button"
+          v-for="(item, index) in result.alternatives"
+          :key="item.s + '-' + item.i"
+          :disabled="busy"
+          @click="emit('send', '选第' + (index + 1) + '个方案')"
+        >
+          {{ index + 1 }}. {{ stores[item.s] }} · {{ item.name }}
+          {{ item.gb }}GB · {{ money(item.price) }}
+        </button>
+      </div>
       <div class="choices" v-if="result.slots.length">
         <button
           v-for="slot in result.slots"
@@ -110,7 +126,7 @@ function submit() {
         </div>
       </form>
       <button
-        v-else-if="result.draft?.booking"
+        v-else-if="result.draft?.booking || result.selecting"
         :disabled="busy"
         @click="emit('send', '放弃预约')"
       >

@@ -79,6 +79,25 @@ async function handoff(turn: Turn) {
 }
 
 const controller = new AbortController();
+const runId = ref("");
+const stopping = ref(false);
+let running: AbortController | undefined;
+async function stopQuery() {
+  const chat = current.value;
+  if (!chat || !runId.value || stopping.value) return;
+  const active = running;
+  stopping.value = true;
+  try {
+    await api(base + "/" + chat.id + "/stop/" + runId.value, {});
+    active?.abort();
+    const latest = await api<Conversation>(base + "/" + chat.id);
+    if (current.value?.id === chat.id) current.value = latest;
+  } catch (e) {
+    showError(e);
+  } finally {
+    stopping.value = false;
+  }
+}
 const prompts = [
   {
     icon: Camera,
@@ -137,7 +156,22 @@ async function select(id: string) {
   loading.value = true;
   error.value = "";
   try {
-    current.value = await api<Conversation>(base + "/" + id);
+    const path = base + "/" + id;
+    const thread = await api<Conversation>(path);
+    current.value = { ...thread, pending_task: false };
+    if (thread.pending_task) {
+      current.value = await api<Conversation>(
+        path + "/resume?revision=" + thread.revision,
+        {},
+      );
+    }
+
+    const last = thread.turns.at(-1)?.results[0];
+    if (
+      !thread.pending_task &&
+      (last?.draft || last?.target || last?.selecting)
+    )
+      error.value = "预约任务已失效，请重新发起。";
     localStorage.setItem(remembered, id);
     expanded.value = false;
     input.value = "";
@@ -252,6 +286,7 @@ async function confirmCard(card: string, action: BookingAction) {
       AbortSignal.timeout(10000),
     );
     unresolved.value = undefined;
+    chat.pending_task = undefined;
     chat.turns.push(reply);
     chat.revision++;
     await bottom();
@@ -273,7 +308,7 @@ async function confirmCard(card: string, action: BookingAction) {
 }
 async function send(message: string) {
   const text = message.trim();
-  if (!text || pending.value || loading.value) return;
+  if (!text || pending.value || loading.value || stopping.value) return;
   progress.value = "连接门店服务";
   input.value = "";
   error.value = "";
@@ -297,10 +332,11 @@ async function send(message: string) {
       localStorage.setItem(remembered, entry.id);
     }
     const chat = current.value;
+    running = new AbortController();
     await streamTurn(
       base + "/" + chat.id + "/stream",
       { text, live: props.online && props.available, revision: chat.revision },
-      controller.signal,
+      AbortSignal.any([controller.signal, running.signal]),
       (event) => {
         const draft = pending.value;
         if (!draft) return;
@@ -322,6 +358,7 @@ async function send(message: string) {
             draft.advice += event.data;
             break;
           case "done":
+            chat.pending_task = undefined;
             chat.turns.push(event.data);
             if (!chat.revision) chat.title = event.data.question.slice(0, 22);
             chat.revision++;
@@ -333,11 +370,17 @@ async function send(message: string) {
         }
         bottom();
       },
+      (id) => {
+        runId.value = id;
+      },
     );
   } catch (e) {
     input.value = text;
-    showError(e);
+    if (stopping.value) error.value = "查询已停止，请核对当前对话。";
+    else showError(e);
   } finally {
+    runId.value = "";
+    running = undefined;
     pending.value = undefined;
     progress.value = "";
   }
@@ -459,7 +502,12 @@ function captions(r: ToolResult) {
               v-if="r.draft || r.target || r.visits"
               :result="r"
               :stores="stores"
-              :active="turn.id === current?.turns.at(-1)?.id"
+              :active="
+                turn.id === current?.turns.at(-1)?.id &&
+                (current?.pending_task !== false ||
+                  (!r.draft && !r.target && !r.selecting))
+              "
+              :restored="current?.pending_task"
               :busy="loading || !!pending"
               @send="send"
               @confirm="confirmCard(turn.id, $event)"
@@ -515,6 +563,14 @@ function captions(r: ToolResult) {
           <p v-if="turn.advice" class="advice">{{ turn.advice }}</p>
           <div class="progress-text" v-if="turn.id === 'pending'">
             <RefreshCw class="spin" />{{ progress }}
+            <button
+              v-if="runId"
+              type="button"
+              :disabled="stopping"
+              @click="stopQuery"
+            >
+              停止查询
+            </button>
           </div>
           <details v-else class="trace">
             <summary>

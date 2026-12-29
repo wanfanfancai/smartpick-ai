@@ -104,6 +104,20 @@ def visit_list(conn, who: str, text: str, turns: list, previous: dict) -> dict:
     )
 
 
+def alternatives(conn, sid: int, item: dict) -> list[dict]:
+    """Only suggest a change. The user chooses before preview re-reads the offer."""
+    other = PARTNER_STORE[sid]
+    partner = products(conn, other)[item["id"]]
+    local = sorted(
+        (p for p in products(conn, sid) if p["stock"] and p["id"] != item["id"]),
+        key=lambda p: (p["price"] > item["price"], abs(item["price"] - p["price"])),
+    )
+    options = ([partner] if partner["stock"] else []) + local[:2]
+    return [
+        dict(s=p["s"], i=p["id"], name=p["name"], gb=p["gb"], price=p["price"]) for p in options
+    ]
+
+
 def preview(conn, draft: dict, prefix: str = "") -> dict:
     sid = draft["s"]
     available = slots(conn, sid)
@@ -143,6 +157,10 @@ def preview(conn, draft: dict, prefix: str = "") -> dict:
             + ("请先选机型。" if not item and draft["booking"] else "")
         )
     out = result(tool, prefix + message, draft=draft)
+    if tool == "draft" and item and not item["stock"]:
+        out["alternatives"] = alternatives(conn, sid, item)
+        if out["alternatives"]:
+            out["text"] += "请选择下方方案，或回复「第一个方案」继续核价。"
     if tool == "schedule" or item and item["stock"]:
         out["slots"] = (options or available)[:8]
     return out
@@ -153,7 +171,7 @@ def plan(conn, sid: int, who: str, turns: list, text: str) -> dict | None:
     old = last.get("draft", {})
     if re.search("怎么取消|如何取消|取消规则|取消政策|取消费用|预约政策|能否取消", text):
         return None
-    if re.search("放弃预约|放弃草稿|放弃取消|不约了|先不约|不要预约|不取消了", text):
+    if re.search("停止任务|结束任务|放弃预约|放弃草稿|放弃取消|不约了|先不约|不要预约|不取消了", text):
         return result("discard", "已结束本次操作，已有预约保持不变。")
     index = ordinal(text)
     if re.search(
@@ -208,6 +226,14 @@ def plan_draft(
         re.search("时段|时间", text)
         or ("第" in text and "个" in text and old.get("i") is not None and last.get("slots"))
     )
+    if index is not None and last.get("alternatives") and not time_index:
+        if not 0 <= index < len(last["alternatives"]):
+            return result(
+                "draft", "请选择列表中的方案。", draft=draft, alternatives=last["alternatives"]
+            )
+        option = last["alternatives"][index]
+        model, shop = option["i"], option["s"]
+        index = None
     if index is not None and not time_index:
         if 0 <= index < len(cards):
             model = cards[index]["product"]["id"]
@@ -219,6 +245,8 @@ def plan_draft(
         model = cards[0]["product"]["id"]
         if shop is None and not old:
             shop = cards[0]["store"]
+    if shop is not None and shop not in (sid, PARTNER_STORE[sid]):
+        raise HTTPException(409, "门店不属于当前商户")
     if model is not None:
         draft["i"] = model
     draft.update(
@@ -255,6 +283,27 @@ def choose_time(
         draft["slot"] = f"{draft['day']} {hour:02}:{clock[2] or '00'}"
     elif "最早" in text:
         draft["earliest"] = True
+    return None
+
+
+def refresh(conn, who: str, card: dict) -> dict | None:
+    """Re-read mutable facts. Never create or cancel a visit on resume."""
+    if draft := card.get("draft"):
+        fresh = preview(conn, dict(draft))
+        fields = ("tool", "draft", "slots", "alternatives")
+        if any(fresh.get(k) != card.get(k) for k in fields):
+            fresh["text"] = "库存、报价或时段已更新，未提交。" + fresh["text"]
+            return fresh
+    elif target := card.get("target"):
+        current = rows(
+            conn, "select status from visits where id=:id and owner=:o", id=target["id"], o=who
+        )
+        if not current or current[0]["status"] != target["status"]:
+            return result("discard", "预约状态已更新，请重新查询我的预约。")
+    elif card.get("selecting"):
+        fresh = visit_list(conn, who, "取消预约", [], {})
+        if fresh != card:
+            return fresh
     return None
 
 

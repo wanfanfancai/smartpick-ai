@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC
 from email.utils import parsedate_to_datetime
-from threading import BoundedSemaphore, Lock
+from threading import BoundedSemaphore, Event, Lock
 
 import httpx
 from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
@@ -58,12 +58,15 @@ def operation(name: str):
 
 class Budget:
     def __init__(self, seconds: float, retries: int = 2):
+        self.cancelled = Event()
         self.deadline = time.monotonic() + seconds
         self.retries = retries
         self.provider_limited = False
         self.lock = Lock()
 
     def remaining(self) -> float:
+        if self.cancelled.is_set():
+            return 0.0
         return max(0.0, self.deadline - time.monotonic())
 
     def reserve(self, delay: float) -> bool:
@@ -139,5 +142,5 @@ def retry_read[T](call: Callable[[], T]) -> T:
                 span.set_attribute("exhausted", True)
                 raise
             span.set_attribute("retries", attempt + 1)
-            time.sleep(delay)
+            limit.cancelled.wait(delay)
     raise AssertionError("unreachable")

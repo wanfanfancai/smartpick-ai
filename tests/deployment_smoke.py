@@ -9,7 +9,7 @@ import time
 import httpx
 
 
-def smoke(base_url: str, db_container: str) -> None:
+def smoke(base_url: str, db_container: str, app_container: str | None = None) -> None:
     with httpx.Client(base_url=base_url, timeout=15) as client:
         assert "SmartPick" in client.get("/").raise_for_status().text
         client.get("/api/shop/0").raise_for_status()
@@ -30,6 +30,18 @@ def smoke(base_url: str, db_container: str) -> None:
             return frame["data"]
 
         draft = ask("帮我约17明天最早的", 0)
+        if app_container:
+            subprocess.run(["docker", "restart", app_container], check=True)
+            for _ in range(45):
+                try:
+                    if client.get(path).is_success:
+                        break
+                except httpx.TransportError:
+                    pass
+                time.sleep(1)
+            restored = client.post(path + "/resume?revision=1").raise_for_status().json()
+            assert restored["pending_task"] and restored["turns"][-1]["id"] == draft["id"]
+            assert client.get("/api/mine").json() == []
         body = dict(revision=1, card=draft["id"], action="create", nick="部署测试", consent=True)
         receipt = client.post(path + "/confirm", json=body).raise_for_status().json()
         assert client.post(path + "/confirm", json=body).raise_for_status().json() == receipt
@@ -65,5 +77,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--db-container", required=True)
+    parser.add_argument("--app-container")
     args = parser.parse_args()
-    smoke(args.base_url, args.db_container)
+    smoke(args.base_url, args.db_container, args.app_container)

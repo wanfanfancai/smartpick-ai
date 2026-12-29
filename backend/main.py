@@ -3,7 +3,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from backend.advisor import conversations, preferences
+from backend.advisor import conversations, preferences, workflow
 from backend.core.migrations import migrate
 from backend.core.repository import initialize
 from backend.core.traffic import Traffic
@@ -15,9 +15,10 @@ from backend.visits import appointments
 def create_app() -> FastAPI:
     migrate()
     initialize()
+    workflow.cleanup()
     documents.initialize()
     handoffs.initialize()
-    application = FastAPI(title="SmartPick", version="0.11.0")
+    application = FastAPI(title="SmartPick", version="0.12.0")
 
     application.add_middleware(Traffic)
     for module in (

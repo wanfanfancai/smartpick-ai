@@ -25,6 +25,13 @@ MIGRATIONS = {
         updated bigint not null, expires bigint not null, settings text not null,
         enabled int not null check(enabled in (0,1)), primary key(merchant,visitor))""",
     ),
+    3: (
+        """create table booking_checkpoints (
+            chat_id text primary key, s int not null, visitor text not null,
+            revision int not null, task text not null, schema_version int not null,
+            expires bigint not null, snapshot text not null)""",
+        "create index booking_checkpoint_expiry on booking_checkpoints(expires)",
+    ),
 }
 
 

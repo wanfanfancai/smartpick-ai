@@ -28,6 +28,14 @@ interface Visit extends Draft {
   status: string;
 }
 export interface ToolResult {
+  alternatives?: {
+    s: number;
+    i: number;
+    name: string;
+    gb: number;
+    price: number;
+  }[];
+  selecting?: boolean;
   draft?: Draft;
   visits?: Visit[];
   target?: Visit;
@@ -65,6 +73,7 @@ export interface Thread {
   revision: number;
 }
 export interface Conversation extends Thread {
+  pending_task?: boolean;
   turns: Turn[];
   handoffs: string[];
 }
@@ -79,6 +88,7 @@ export async function streamTurn(
   body: { text: string; live: boolean; revision: number },
   signal: AbortSignal,
   onEvent: (event: StreamEvent) => void,
+  onReady: (id: string) => void,
 ) {
   const response = await fetch("/api/" + path, {
     method: "POST",
@@ -97,6 +107,7 @@ export async function streamTurn(
         : "无法开始对话，请重试",
     );
   }
+  const runId = response.headers.get("X-Request-ID") ?? "";
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let pending = "",
     done = false;
@@ -113,6 +124,7 @@ export async function streamTurn(
           const event = JSON.parse(frame.slice(6)) as StreamEvent;
           if (event.kind === "error") throw new Error(event.data);
           if (event.kind === "done") done = true;
+          if (event.kind === "status") onReady(runId);
           onEvent(event);
         }
         end = pending.indexOf("\n\n");

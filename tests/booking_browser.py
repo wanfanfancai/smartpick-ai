@@ -1,4 +1,4 @@
-"""Run against a disposable V0.5 server. Never target the working database."""
+"""Run against a disposable V0.12 server. Never target the working database."""
 
 import os
 
@@ -46,6 +46,17 @@ def check(browser, width):
     button("确认取消").click()
     expect(page.locator(".chat-turn").last).to_contain_text("已取消")
     assert page.request.get(page.url.split("#")[0] + "api/mine").json()[0]["status"] == "已取消"
+    send("帮我约17 Pro Max明天最早的")
+    alternative = page.locator(".chat-turn").last.locator(".booking .choices button").first
+    expect(alternative).to_contain_text("海淀")
+    alternative.click()
+    expect(button("确认提交")).to_be_visible()
+    page.reload(wait_until="networkidle")
+    expect(page.locator(".chat-turn").last.locator(".booking")).to_contain_text("海淀")
+    expect(button("确认提交")).to_be_disabled()
+    button("放弃预约").click()
+    expect(page.locator(".chat-turn").last).to_contain_text("已结束本次操作")
+    assert len(page.request.get(page.url.split("#")[0] + "api/mine").json()) == 1
     assert not errors, errors
     page.close()
     print(width, "booking passed")

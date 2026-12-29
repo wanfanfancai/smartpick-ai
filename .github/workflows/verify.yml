@@ -26,6 +26,6 @@ jobs:
       - run: npm run build --prefix frontend
       - run: docker compose up --build --wait
       - run: docker compose exec -T app python -c "from backend.core.migrations import migrate; migrate()"
-      - run: python tests/deployment_smoke.py --base-url http://127.0.0.1:8765 --db-container "$(docker compose ps -q db)"
+      - run: python tests/deployment_smoke.py --base-url http://127.0.0.1:8765 --db-container "$(docker compose ps -q db)" --app-container "$(docker compose ps -q app)"
       - if: always()
         run: docker compose down -v

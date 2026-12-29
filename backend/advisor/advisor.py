@@ -85,6 +85,7 @@ class AgentState(TypedDict, total=False):
     trace: list[dict]
     context: list[str]
     changes: dict
+    fallback: str
 
 
 def plan_online(state: AgentState, items: list[dict]) -> tuple[list, int]:
@@ -308,7 +309,19 @@ def execute_one(name: str, state: AgentState) -> dict:
         citation = info["citation"]
         retrieval = info["mode"]
         usage = info["tokens"]
+    sold_out = (
+        name == "recommend"
+        and not cards
+        and any(
+            not p["stock"]
+            and p["name"].lower().replace(" ", "") == "iphone" + needs.get("model", "")
+            for p in items
+        )
+    )
+    if sold_out:
+        text = f"{stores[sid]}这款暂无现货。"
     return dict(
+        sold_out=sold_out,
         tool=name,
         text=text,
         cards=cards,
@@ -336,6 +349,7 @@ def execute_read(name: str, state: AgentState) -> dict:
 def unavailable(name: str, start: float) -> dict:
     return dict(
         tool=name,
+        failed=True,
         text=f"{LABELS[name]}暂不可用，请稍后重试。",
         cards=[],
         slots=[],
@@ -365,7 +379,7 @@ def execute(state: AgentState) -> AgentState:
     limit = budget()
     start = time.monotonic()
     results = []
-    names = state["tools"][: len(TOOLS)]
+    names = list(dict.fromkeys(state["tools"]))[: len(TOOLS)]
     for index in range(0, len(names), 3):
         batch = names[index : index + 3]
         tasks = {}
@@ -388,12 +402,53 @@ def execute(state: AgentState) -> AgentState:
     )
 
 
+def fallback_tool(state: AgentState) -> str:
+    """At most one untried read, preserving the customer's original constraints."""
+    seen = {r["tool"] for r in state["results"]}
+    if not budget().remaining() or len(seen) >= len(TOOLS):
+        return ""
+    if "nearby" not in seen and any(r.get("sold_out") for r in state["results"]):
+        return "nearby"
+    if "recommend" not in seen and any(
+        r["tool"] == "nearby" and r.get("failed") for r in state["results"]
+    ):
+        return "recommend"
+    return ""
+
+
+def initial_reads(state: AgentState) -> AgentState:
+    output = execute(state)
+    output["fallback"] = fallback_tool(output)
+    return output
+
+
+def replan(state: AgentState) -> AgentState:
+    with operation("agent.replan"):
+        name = state["fallback"]
+        extra = execute({**state, "tools": [name]})
+        if name == "recommend":
+            extra["results"][0]["text"] = (
+                "其他门店查询失败，仅供参考。" + extra["results"][0]["text"]
+            )
+        extra["results"] = state["results"] + extra["results"]
+        extra["tools"] = state["tools"] + [name]
+        extra["trace"][-1]["mode"] = "补充查询 · " + (
+            extra["trace"][-1].get("mode") or LABELS[name]
+        )
+        extra["fallback"] = ""
+        return extra
+
+
 builder = StateGraph(AgentState)
 builder.add_node("plan", decide)
-builder.add_node("read", execute)
+builder.add_node("read", initial_reads)
 builder.add_edge(START, "plan")
 builder.add_edge("plan", "read")
-builder.add_edge("read", END)
+builder.add_node("replan", replan)
+builder.add_conditional_edges(
+    "read", lambda state: "replan" if state["fallback"] else END, ["replan", END]
+)
+builder.add_edge("replan", END)
 agent = builder.compile()
 
 

@@ -15,11 +15,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StrictBool, field_validator
 from sqlalchemy.exc import SQLAlchemyError
 
-from backend.advisor import preferences
+from backend.advisor import active_turns, preferences, workflow
 from backend.advisor.advisor import MODEL, AgentState, agent, stream_advice, trace
 from backend.core.access import owner
 from backend.core.repository import db, query, rows, store
-from backend.core.runtime import operation
+from backend.core.runtime import budget, operation
 from backend.knowledge.handoffs import enqueue, submitted
 from backend.knowledge.knowledge_search import NO_ANSWER
 from backend.visits import booking
@@ -87,7 +87,9 @@ def read(store_id: int, chat_id: str, request: Request):
         turns = rows(
             conn, "select payload from chat_turns where chat_id=:id order by revision", id=chat_id
         )
+        pending = workflow.load(conn, chat_id, store_id, visitor(request), chat[0]["revision"])
         return {
+            "pending_task": bool(pending),
             **chat[0],
             "turns": [json.loads(row["payload"]) for row in turns],
             "handoffs": submitted(conn, store_id, chat_id),
@@ -135,6 +137,7 @@ def delete(store_id: int, chat_id: str, request: Request):
             **scope(store_id, request),
         ).rowcount:
             raise HTTPException(404, "未找到本店会话")
+        workflow.clear(conn, chat_id)
         query(conn, "delete from chat_turns where chat_id=:id", id=chat_id)
     return True
 
@@ -144,8 +147,12 @@ def event(kind: str, payload: object) -> str:
 
 
 def commit(chat: dict, turn: dict, store_id: int, who: str) -> bool:
-    with db.begin() as conn:
-        return append_turn(conn, chat, turn, store_id, who)
+    limit = budget()
+    with limit.lock:
+        if limit.cancelled.is_set():
+            return False
+        with db.begin() as conn:
+            return append_turn(conn, chat, turn, store_id, who)
 
 
 def append_turn(conn, chat: dict, turn: dict, store_id: int, who: str) -> bool:
@@ -164,6 +171,8 @@ def append_turn(conn, chat: dict, turn: dict, store_id: int, who: str) -> bool:
     )
     if not changed.rowcount:
         return False
+    if turn["mode"] == "预约服务" or chat.get("pending_task"):
+        workflow.advance(conn, chat, store_id, who, turn)
     query(
         conn,
         "insert into chat_turns(chat_id,revision,payload) values(:id,:revision,:payload)",
@@ -247,8 +256,39 @@ def confirmation_status(
         return {"state": "recorded", "receipt": receipt}
     expected = "confirm" if action == "create" else "cancel"
     if records[0]["current_revision"] == revision and turn["results"][0]["tool"] == expected:
+        with db.connect() as conn:
+            if not workflow.load(conn, chat_id, store_id, visitor(request), revision):
+                return {"state": "stale"}
         return {"state": "pending"}
     return {"state": "stale"}
+
+
+@router.post("/{chat_id}/resume")
+@operation("booking.resume")
+def resume(store_id: int, chat_id: str, request: Request, revision: int):
+    started = time.monotonic()
+    chat = read(store_id, chat_id, request)
+    if chat["revision"] != revision:
+        raise HTTPException(409, "会话已更新，请重新打开")
+    if not chat["pending_task"]:
+        return chat
+    who = visitor(request)
+    with db.begin() as conn:
+        last = chat["turns"][-1]
+        saved = workflow.load(conn, chat_id, store_id, who, revision)
+        if not saved:
+            raise HTTPException(409, "任务已变更，请重新打开")
+        workflow.TurnSaver().restore(
+            {"configurable": {"thread_id": saved["task"], "checkpoint_ns": ""}},
+            saved["snapshot"],
+            last,
+        )
+        changed = booking.refresh(conn, owner(request), last["results"][0])
+        if changed:
+            reply = booking_turn("恢复预约任务", chat, changed, started)
+            if not append_turn(conn, chat, reply, store_id, who):
+                raise HTTPException(409, "会话已更新，请重新打开")
+    return read(store_id, chat_id, request)
 
 
 @router.post("/{chat_id}/confirm")
@@ -280,8 +320,9 @@ def confirm(store_id: int, chat_id: str, request: Request, payload: booking.Conf
             if following.get("confirmed") == [payload.card, payload.action]:
                 return following
             raise HTTPException(409, "确认卡已失效，请重新打开会话")
-        result = booking.confirm(conn, owner(request), turn["results"][0], payload)
         chat = dict(id=chat_id, revision=payload.revision, turns=[turn])
+        workflow.advance(conn, chat, store_id, visitor(request), None, payload.action)
+        result = booking.confirm(conn, owner(request), turn["results"][0], payload)
         reply = booking_turn(
             "确认提交" if payload.action == "create" else "确认取消", chat, result, started
         )
@@ -295,7 +336,15 @@ def process(store_id: int, who: str, chat: dict, payload: Turn, visitor_id: str)
     started = time.monotonic()
     turns = chat["turns"]
     with db.connect() as conn:
-        result = booking.plan(conn, store_id, visitor_id, turns, payload.text)
+        history = turns
+        if (
+            turns
+            and turns[-1]["results"]
+            and workflow.stage(turns[-1]["results"][0])
+            and not chat.get("pending_task")
+        ):
+            history = [*turns, {"results": []}]
+        result = booking.plan(conn, store_id, visitor_id, history, payload.text)
     if result:
         yield event("status", "正在核对预约信息")
         turn = booking_turn(payload.text, chat, result, started)
@@ -322,13 +371,22 @@ def process(store_id: int, who: str, chat: dict, payload: Turn, visitor_id: str)
         "live": payload.live,
     }
     yield event("status", "正在理解本轮需求")
-    for update in agent.stream(state, stream_mode="updates"):
+    for update in agent.stream(state, stream_mode="updates", config={"recursion_limit": 5}):
+        if budget().cancelled.is_set():
+            return
         for node, change in update.items():
             state.update(change)
             if node == "plan":
                 yield event("plan", {"tools": state["tools"], "mode": state["mode"]})
             else:
                 yield event("results", state["results"])
+                if state.get("fallback"):
+                    yield event(
+                        "status",
+                        "本店缺货，正在查询同商户门店"
+                        if state["fallback"] == "nearby"
+                        else "其他门店暂不可用，正在核对本店库存",
+                    )
     advice = ""
     generated = 0
     start = time.monotonic()
@@ -370,6 +428,11 @@ def process(store_id: int, who: str, chat: dict, payload: Turn, visitor_id: str)
         yield event("error", "会话已变更，请重新打开对话")
 
 
+@router.post("/{chat_id}/stop/{run_id}")
+def stop(store_id: int, chat_id: str, run_id: str, request: Request):
+    return active_turns.stop((store(store_id), visitor(request), chat_id, run_id))
+
+
 @router.post("/{chat_id}/stream")
 def stream(store_id: int, chat_id: str, request: Request, payload: Turn):
     chat = read(store_id, chat_id, request)
@@ -377,15 +440,23 @@ def stream(store_id: int, chat_id: str, request: Request, payload: Turn):
         raise HTTPException(409, "会话已更新，请重新打开")
     who = visitor(request)
 
+    key = (store_id, who, chat_id, request.state.request_id)
+    limit = budget()
+
     def events():
+        active_turns.start(key, limit)
         try:
             for frame in process(store_id, who, chat, payload, owner(request)):
+                if limit.cancelled.is_set():
+                    return
                 if frame.startswith('data: {"kind": "error"'):
                     logging.getLogger("uvicorn.error").warning(
                         "request_id=%s operation=chat.stream result=revision_conflict",
                         getattr(request.state, "request_id", ""),
                     )
                 yield frame
+        except HTTPException as exc:
+            yield event("error", exc.detail)
         except SQLAlchemyError as exc:
             logging.getLogger("uvicorn.error").warning(
                 "request_id=%s operation=chat.stream result=%s",
@@ -393,6 +464,9 @@ def stream(store_id: int, chat_id: str, request: Request, payload: Turn):
                 type(exc).__name__,
             )
             yield event("error", "数据暂不可用，刷新后请重试")
+
+        finally:
+            active_turns.finish(key)
 
     return StreamingResponse(
         events(),
