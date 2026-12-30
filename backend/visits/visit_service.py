@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from backend.core.inventory import lock_for_visit, products
 from backend.core.repository import query, rows, slots
 from backend.core.schemas import Booking
+from backend.visits.outbox import enqueue
 
 
 def create_visit(connection, store_id: int, payload: Booking, visitor_id: str) -> str:
@@ -39,6 +40,7 @@ def create_visit(connection, store_id: int, payload: Booking, visitor_id: str) -
         summary=payload.summary,
         created=int(time.time()),
     )
+    enqueue(connection,id,store_id)
     return id
 
 
@@ -64,3 +66,4 @@ def transition(connection, visit: dict, status: str) -> None:
         old=visit["status"],
     ).rowcount:
         raise HTTPException(409, "预约已更新")
+    enqueue(connection,visit["id"],visit["s"])

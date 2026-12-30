@@ -8,7 +8,8 @@ from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 
 from backend.advisor.agent_state import LABELS, AgentState, trace
 from backend.advisor.guide import rank
-from backend.core.inventory import products
+from backend.core.inventory import FeedUnavailable, products
+from backend.core.partner import configured
 from backend.core.repository import PARTNER_STORE, db, slots, stores
 from backend.core.runtime import budget, operation, retry_read
 from backend.knowledge.knowledge import answer
@@ -32,6 +33,8 @@ def execute_one(name: str, state: AgentState) -> dict:
     usage = 0
     if name in ("recommend", "nearby"):
         target = sid if name == "recommend" else PARTNER_STORE[sid]
+        if target != sid and bool(configured(sid)) != bool(configured(target)):
+            raise FeedUnavailable()
         items = inventory(target)
         if (
             not needs
@@ -136,7 +139,7 @@ def execute_read(name: str, state: AgentState) -> dict:
                 span.set_attribute("degraded", True)
                 budget().degraded = True
             return result
-        except (OperationalError, DatabaseTimeout, httpx.HTTPError):
+        except (OperationalError, DatabaseTimeout, httpx.HTTPError, FeedUnavailable):
             span.set_attribute("failed", True)
             return unavailable(name, start)
 

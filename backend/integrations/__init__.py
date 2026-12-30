@@ -1,0 +1,1 @@
+"""Retail partner transport adapters."""

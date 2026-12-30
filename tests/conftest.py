@@ -2,6 +2,8 @@ import os
 import tempfile
 from pathlib import Path
 
+for sid in range(4):
+    os.environ.pop(f"SMARTPICK_PARTNER_{sid}",None)
 os.environ.pop("SMARTPICK_AI_POLICY", None)
 os.environ.pop("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", None)
 os.environ.pop("SMARTPICK_KEY", None)

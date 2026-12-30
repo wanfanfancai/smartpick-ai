@@ -121,8 +121,16 @@ async function run(fn: () => Promise<void>) {
 }
 const shop = () => "shop/" + storeId.value;
 const work = () => "staff/" + storeId.value;
+const loadError = ref("");
 async function load() {
-  data.value = await api<Shop>(shop());
+  try {
+    data.value = await api<Shop>(shop());
+    loadError.value = "";
+  } catch (err) {
+    data.value = { ...data.value, items: [], slots: [] };
+    loadError.value = err instanceof Error ? err.message : "门店数据暂不可用";
+    throw err;
+  }
 }
 const knowledgeRevision = ref(0);
 async function refresh() {
@@ -416,7 +424,17 @@ const specs = {
       </div>
     </div>
   </header>
+  <section class="wrap box" v-if="loadError" role="alert">
+    <p>{{ loadError }}</p>
+    <button class="plain" :disabled="saving" @click="run(refresh)">
+      重新核验
+    </button>
+  </section>
   <main class="wrap" v-if="items.length">
+    <p v-if="items[0]?.observed">
+      外部报价与库存快照 ·
+      {{ new Date(items[0].observed * 1000).toLocaleString() }} · 提交时重新核验
+    </p>
     <Advisor
       v-if="tab === consumer[4]"
       :key="storeId"
@@ -686,6 +704,7 @@ const specs = {
             </p>
           </div>
           <button
+            v-if="!p.source"
             class="plain"
             @click="
               edited = { ...p };
@@ -702,7 +721,11 @@ const specs = {
     </template>
     <footer>
       SmartPick 智选 ·
-      独立演示项目，商品图为示意图，门店、价格、规格与库存均为模拟数据。
+      {{
+        items[0]?.source
+          ? "门店与商品规格为演示数据，报价和库存来自外部快照。"
+          : "独立演示项目，商品图为示意图，门店、价格、规格与库存均为模拟数据。"
+      }}
     </footer>
   </main>
   <div v-if="modal" class="overlay" @click.self="modal = ''">

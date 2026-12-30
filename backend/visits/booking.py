@@ -7,7 +7,8 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from backend.core.inventory import products
+from backend.core.inventory import FeedUnavailable, products
+from backend.core.partner import configured
 from backend.core.repository import PARTNER_STORE, catalog, rows, slots, stores
 from backend.core.schemas import Booking
 from backend.visits.visit_service import create_visit, transition
@@ -108,12 +109,19 @@ def visit_list(conn, who: str, text: str, turns: list, previous: dict) -> dict:
 def alternatives(conn, sid: int, item: dict) -> list[dict]:
     """Only suggest a change. The user chooses before preview re-reads the offer."""
     other = PARTNER_STORE[sid]
-    partner = products(conn, other)[item["id"]]
+    try:
+        partner = (
+            products(conn, other)[item["id"]]
+            if bool(configured(other)) == bool(configured(sid))
+            else None
+        )
+    except FeedUnavailable:
+        partner = None
     local = sorted(
         (p for p in products(conn, sid) if p["stock"] and p["id"] != item["id"]),
         key=lambda p: (p["price"] > item["price"], abs(item["price"] - p["price"])),
     )
-    options = ([partner] if partner["stock"] else []) + local[:2]
+    options = ([partner] if partner and partner["stock"] else []) + local[:2]
     return [
         dict(s=p["s"], i=p["id"], name=p["name"], gb=p["gb"], price=p["price"]) for p in options
     ]
@@ -256,6 +264,8 @@ def plan_draft(
         s=shop if shop is not None else draft.get("s", sid),
         booking=not inquiry and (start or bool(old.get("booking")) or bool(clock)),
     )
+    if bool(configured(draft["s"])) != bool(configured(sid)):
+        return result("draft", "两店库存来源不同，请切换门店后再预约。")
     if "修改信息" in text:
         draft.pop("day", None)
         draft.pop("evening", None)

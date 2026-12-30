@@ -1,4 +1,6 @@
 export interface Product {
+  source?: "partner";
+  observed?: number;
   id: number;
   v: number;
   name: string;

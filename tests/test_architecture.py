@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1] / "backend"
 DEPENDENCIES = {
     "core": set(),
+    "integrations": {"core"},
     "knowledge": {"core"},
     "visits": {"core"},
     "advisor": {"core", "knowledge", "visits"},
@@ -67,7 +68,9 @@ def test_gateway_owns_transport():
             continue
         for node in ast.walk(ast.parse(path.read_text("utf8"))):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                assert node.value not in {"/chat/completions", "/embeddings", "Bearer "}, path
+                assert node.value not in {"/chat/completions", "/embeddings"}, path
+                if node.value == "Bearer ":
+                    assert path == ROOT / "integrations" / "retail.py", path
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
                 if node.value.id == "model_client":
                     assert node.attr in {"complete", "embeddings", "stream", "enabled"}, path

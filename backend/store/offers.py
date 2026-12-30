@@ -1,8 +1,13 @@
+import hmac
+import time
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from starlette.concurrency import run_in_threadpool
 
 from backend.core import inventory
 from backend.core.access import audit, staff
+from backend.core.partner import Snapshot, configured
 from backend.core.repository import catalog, db
 from backend.core.schemas import Offer
 
@@ -55,3 +60,39 @@ def import_stock(store_id: int, payload: StockSnapshot, request: Request) -> dic
     except inventory.StaleOffer:
         raise HTTPException(409, "库存版本已变化，请重新核对整批数据") from None
     return {"updated": len(payload.items)}
+
+
+@router.post("/api/partner/{store_id}/offers")
+async def receive_offers(store_id: int, request: Request) -> dict[str, str]:
+    cfg = configured(store_id)
+    if not cfg:
+        raise HTTPException(404, "未配置此门店")
+    stamp = request.headers.get("x-timestamp", "")
+    signature = request.headers.get("x-signature", "")
+    raw = await request.body()
+    if not (
+        stamp.isascii()
+        and stamp.isdecimal()
+        and len(stamp) == 10
+        and abs(time.time() - int(stamp)) <= 300
+    ):
+        raise HTTPException(401, "回调已过期")
+    expected = hmac.digest(
+        cfg.secret.get_secret_value().encode(), f"{stamp}.{store_id}.".encode() + raw, "sha256"
+    ).hex()
+    if not signature.isascii() or not hmac.compare_digest(expected, signature):
+        raise HTTPException(401, "回调签名错误")
+
+    def apply():
+        try:
+            snapshot = Snapshot.model_validate_json(raw)
+            with db.begin() as conn:
+                return inventory.apply_feed(conn, store_id, cfg, snapshot)
+        except PermissionError:
+            raise HTTPException(403, "门店范围不符") from None
+        except inventory.StaleOffer:
+            raise HTTPException(409, "快照冲突或过期") from None
+        except ValueError:
+            raise HTTPException(422, "商品或报价不符合契约") from None
+
+    return {"result": await run_in_threadpool(apply)}

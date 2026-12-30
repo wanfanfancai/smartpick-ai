@@ -11,6 +11,8 @@
 !scripts/
 !scripts/manage_staff.py
 !scripts/retention.py
+!scripts/ai_report.py
+!scripts/partner.py
 !reference/
 !reference/**
 frontend/node_modules/

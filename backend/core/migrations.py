@@ -61,6 +61,17 @@ MIGRATIONS = {
         input_tokens bigint, cached_tokens bigint, output_tokens bigint, cost bigint)''',
         "create index ai_calls_day on ai_calls(day, merchant)",
     ),
+    7: (
+        '''create table partner_feed(s int primary key, binding text not null,
+        revision bigint not null, observed bigint not null, event_id text not null)''',
+        '''create table partner_events(s int not null, event_id text not null,
+        fingerprint text not null, request_id text not null, primary key(s,event_id))''',
+        '''create table visit_outbox(id text primary key,s int not null,binding text not null,
+        visit text not null,seq int not null,payload text not null,request_id text not null,
+        state text not null,attempts int not null,due bigint not null,lease text not null,
+        error text not null,unique(visit,seq))''',
+        "create index outbox_pending on visit_outbox(s,state,due)",
+    ),
 }
 
 

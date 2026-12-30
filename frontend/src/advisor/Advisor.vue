@@ -632,7 +632,9 @@ function captions(r: ToolResult) {
             <ArrowUp />
           </button>
         </form>
-        <small>请勿输入个人信息 · 预约需本人确认 · 门店数据为模拟数据</small>
+        <small
+          >请勿输入个人信息 · 预约需本人确认 · 库存及价格以提交时核验为准</small
+        >
       </div>
     </section>
   </div>

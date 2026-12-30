@@ -203,6 +203,8 @@ def run(args, ranker):
 
 
 def main():
+    for sid in range(4):
+        os.environ.pop(f"SMARTPICK_PARTNER_{sid}",None)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--online",
